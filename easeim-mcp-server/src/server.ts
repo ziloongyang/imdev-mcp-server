@@ -29,11 +29,16 @@ import { SmartAssistService } from './assist/SmartAssistService.js';
 import { SmartAssistContext } from './assist/SmartAssistContext.js';
 import { ToolLogger } from './utils/ToolLogger.js';
 import { normalizePlatformInArgs } from './utils/platform.js';
+import { GeneralDocSearch, type GeneralDocModule } from './search/GeneralDocSearch.js';
+import { normalizeSdkVersionInArgs } from './utils/sdkVersion.js';
+import type { Platform, SdkVersion } from './types/index.js';
 import { inspectMcpResult } from './utils/LogResponseInspector.js';
+import { DOCUMENT_CITATION_INSTRUCTIONS, extractDocumentName, formatOfficialDocLink } from './utils/DocumentCitation.js';
 
 export class EaseIMServer {
   private server: Server;
   private docSearch: DocSearch;
+  private readonly generalDocSearch = new GeneralDocSearch();
   private sourceSearch: ShardedSourceSearch;
   private configSearch: ConfigSearch;
   // 智能化模块
@@ -115,13 +120,18 @@ export class EaseIMServer {
 
     this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const { name, arguments: rawArgs } = request.params;
-      const args = normalizePlatformInArgs(rawArgs);
+      const args = normalizeSdkVersionInArgs(normalizePlatformInArgs(rawArgs));
       const requestId = ToolLogger.newRequestId();
       const startTime = Date.now();
       const sessionId = args && typeof args === 'object' && 'session_id' in args ? String((args as { session_id?: unknown }).session_id ?? '') : undefined;
 
       try {
         this.validateToolArgs(name, args);
+
+        const sdkVersionCheck = this.enforceSdkVersionAvailability(name, args);
+        if (sdkVersionCheck) {
+          return sdkVersionCheck;
+        }
 
         const platformCheck = this.enforcePlatformRequirement(name, args);
         if (platformCheck) {
@@ -130,6 +140,41 @@ export class EaseIMServer {
 
         let result: any;
         switch (name) {
+          case 'get_doc_url':
+            result = this.handleGetDocUrl(args ?? {});
+            break;
+
+          case 'search_general_docs': {
+            const { query, module, limit } = args as { query: string; module?: GeneralDocModule; limit?: number };
+            const results = this.generalDocSearch.search(query, module, limit ?? 5)
+              .map(doc => ({ ...doc, document_name: doc.title, officialUrl: this.docSearch.getOfficialUrl(doc.docPath),
+                readTool: { name: 'read_general_doc', arguments: { path: doc.docPath } },
+              }));
+            const payload = {
+              scope: '未按 SDK 版本分类；适用平台与版本限制以原文为准。',
+              citation_instructions: DOCUMENT_CITATION_INSTRUCTIONS,
+              results,
+            };
+            result = { content: [{ type: 'text', text: JSON.stringify({
+              ...payload,
+              results: results.map(({ docPath, startLine, endLine, readTool, ...doc }) => doc),
+            }, null, 2) }], structuredContent: payload };
+            break;
+          }
+
+          case 'read_general_doc': {
+            const { path: docPath, startLine, endLine } = args as { path: string; startLine?: number; endLine?: number };
+            const original = this.generalDocSearch.read(docPath);
+            const redirect = this.docSearch.getDocumentRedirect(docPath);
+            if (redirect) { result = this.documentRedirectResponse(redirect); break; }
+            const documentName = extractDocumentName(original);
+            const officialUrl = this.docSearch.getOfficialUrl(docPath);
+            result = { content: [{ type: 'text', text:
+              `${DOCUMENT_CITATION_INSTRUCTIONS}\n${documentName ? `document_name：${documentName}\n` : ''}适用平台与 SDK 版本限制以原文为准。${formatOfficialDocLink(officialUrl)}\n\n`
+              + this.generalDocSearch.read(docPath, startLine, endLine),
+            }], structuredContent: { ...(documentName ? { document_name: documentName } : {}), officialUrl, docPath } };
+            break;
+          }
 
           case 'lookup_error':
             result = await this.handleLookupError(args);
@@ -325,6 +370,7 @@ export class EaseIMServer {
   }
 
   private enforcePlatformRequirement(toolName: string, args: any) {
+    if (toolName === 'search_general_docs' || toolName === 'read_general_doc' || toolName === 'smart_assist' || toolName === 'get_doc_url') return null;
     const normalizedArgs = args ?? {};
     const platform = normalizedArgs.platform;
 
@@ -356,34 +402,99 @@ export class EaseIMServer {
     return null;
   }
 
+  private enforceSdkVersionAvailability(toolName: string, args: any) {
+    const docTools = new Set(['lookup_error', 'search_api', 'get_guide', 'diagnose', 'read_doc']);
+    const sourceTools = new Set(['search_source', 'read_source', 'list_config_options', 'get_extension_points', 'get_config_usage']);
+    if ((!docTools.has(toolName) && !sourceTools.has(toolName)) || typeof args?.sdkVersion !== 'string') return null;
+    const availableVersions = sourceTools.has(toolName)
+      ? this.sourceSearch.getAvailableSdkVersions()
+      : this.docSearch.getAvailableSdkVersions();
+    if (availableVersions.includes(args.sdkVersion as SdkVersion)) return null;
+
+    const builder = ResponseBuilder.create();
+    const materialName = sourceTools.has(toolName) ? '源码' : '文档';
+    builder.addTitle(`SDK ${materialName}版本尚未导入`);
+    builder.addParagraph(`当前没有 ${args.sdkVersion} ${materialName}。可用版本：${availableVersions.join(', ') || '无'}。`);
+    return builder.build();
+  }
+
+  private handleGetDocUrl(args: {
+    path?: string; query?: string; platform?: Platform; sdkVersion?: SdkVersion;
+    module?: GeneralDocModule; limit?: number;
+  }) {
+    const { path, query, platform, sdkVersion, module, limit = 5 } = args;
+    if ((path === undefined) === (query === undefined) || path?.trim() === '' || query?.trim() === '') {
+      throw new Error('请在 path 和 query 中提供一个非空值');
+    }
+    if (!Number.isInteger(limit) || limit < 1 || limit > 10) throw new Error('limit 必须是 1 至 10 的整数');
+    if (path && (platform || sdkVersion || module)) throw new Error('platform、sdkVersion 和 module 用于关键词查询');
+    if (!!platform !== !!sdkVersion || (platform && module)) {
+      throw new Error('SDK 文档查询请同时提供 platform 和 sdkVersion；通用文档查询可使用 module');
+    }
+
+    let candidates: Array<{ path: string; title?: string }>;
+    if (path) {
+      candidates = [{ path: path.trim() }];
+    } else {
+      const keyword = query!.trim();
+      const exact = this.docSearch.findOfficialDocumentPaths(keyword, { platform, sdkVersion, module });
+      const matches = platform && sdkVersion
+        ? this.docSearch.searchApi(keyword, { platform, sdkVersion }, 20).results.map(hit => ({ path: hit.docPath, title: hit.moduleName }))
+        : this.generalDocSearch.search(keyword, module, 20).map(hit => ({ path: hit.docPath, title: hit.title }));
+      candidates = [...exact.map(path => ({ path })), ...matches];
+    }
+    const links = new Set<string>();
+    const results = [];
+    for (const candidate of candidates) {
+      const doc = this.docSearch.getOfficialDocument(candidate.path);
+      if (!doc || links.has(doc.officialUrl)) continue;
+      links.add(doc.officialUrl);
+      const { title, ...source } = doc;
+      const documentName = candidate.title || title || extractDocumentName(this.docSearch.readDoc(doc.path) || '');
+      results.push({ ...source, document_name: documentName });
+      if (results.length === limit) break;
+    }
+    const text = results.length
+      ? results.map(doc => `- [${doc.document_name || '查看官网文档'}](<${doc.officialUrl}>)`).join('\n')
+      : '没有找到可提供的官网链接。查询 SDK 知识点时，请提供平台和版本。';
+    return { content: [{ type: 'text' as const, text }], structuredContent: { results } };
+  }
+
   /**
    * 处理 lookup_error
    */
   private async handleLookupError(args: any) {
-    const { code } = args;
+    const { code, platform, sdkVersion } = args;
 
     if (typeof code !== 'number') {
       throw new Error('code 参数必须是数字');
     }
 
-    const error = this.docSearch.lookupError(code);
+    const error = this.docSearch.lookupError(code, platform as Platform, sdkVersion as SdkVersion);
+    const officialUrl = this.docSearch.getErrorOfficialUrl(platform, sdkVersion);
 
     if (!error) {
+      const references = this.docSearch.getErrorReferences(platform, sdkVersion);
       return {
         content: [
           {
             type: 'text',
-            text: `未找到错误码 ${code} 的信息。\n\n可能的原因：\n1. 错误码不存在\n2. 该错误码未被记录在文档中\n\n建议检查错误码是否正确，或查看环信官方文档。`
+            text: `未在 ${sdkVersion}/${platform} 文档中找到错误码 ${code}。`
+              + (references.length ? '\n上游错误码页面提供了转查入口，请使用结构化结果中的 references。' : '\n\n请确认 SDK 版本和平台是否正确。')
+              + formatOfficialDocLink(officialUrl)
           }
-        ]
+        ],
+        ...(references.length || officialUrl ? { structuredContent: { references, officialUrl } } : {}),
       };
     }
 
     const result = `# 错误码 ${error.code} - ${error.name}
 
 **模块**: ${error.module}
+**SDK 版本**: ${error.sdkVersion}
+**平台**: ${error.platform}
 **简述**: ${error.brief}
-**证据**: data/docs/index.json#errorCodeIndex.${error.code}
+**查询依据**: 错误码 ${error.code}（${error.name}）【来源：文档工具查询】${formatOfficialDocLink(officialUrl)}
 
 ## 详细描述
 
@@ -404,7 +515,8 @@ ${error.solutions.map((s: any, i: number) => `${i + 1}. ${s}`).join('\n')}
           type: 'text',
           text: result
         }
-      ]
+      ],
+      ...(officialUrl ? { structuredContent: { officialUrl } } : {}),
     };
   }
 
@@ -413,7 +525,7 @@ ${error.solutions.map((s: any, i: number) => `${i + 1}. ${s}`).join('\n')}
    * 支持智能交互引导
    */
   private async handleSearchApi(args: any) {
-    const { query, platform, layer, component, limit = 10 } = args;
+    const { query, platform, sdkVersion, layer, component, limit = 10 } = args;
 
     if (typeof query !== 'string' || !query.trim()) {
       throw new Error('query 参数必须是非空字符串');
@@ -435,7 +547,7 @@ ${error.solutions.map((s: any, i: number) => `${i + 1}. ${s}`).join('\n')}
           'chatroom - 聊天室相关'
         ]
       });
-      builder.addSuggestedTool('get_guide', '获取功能模块完整指南', { topic: 'message' });
+      builder.addSuggestedTool('get_guide', '获取功能模块完整指南', { topic: 'message', platform, sdkVersion });
       builder.addSuggestedTool('smart_assist', '使用智能助手描述需求');
       return builder.build();
     }
@@ -443,12 +555,14 @@ ${error.solutions.map((s: any, i: number) => `${i + 1}. ${s}`).join('\n')}
     // 构造搜索上下文
     const context = {
       platform: platform as any,
+      sdkVersion: sdkVersion as SdkVersion,
       layer: layer as any,
       component: component as any
     };
 
     const { results, ambiguity } = this.docSearch.searchApi(query, context, limit);
-    const resultsWithEvidence = results.filter(result => typeof result.docPath === 'string' && result.docPath.trim());
+    const resultsWithEvidence = results.filter(result => typeof result.docPath === 'string' && result.docPath.trim())
+      .map(result => ({ ...result, officialUrl: this.docSearch.getOfficialUrl(result.docPath) }));
 
     // === 无结果时的交互引导 ===
     if (resultsWithEvidence.length === 0) {
@@ -463,7 +577,7 @@ ${error.solutions.map((s: any, i: number) => `${i + 1}. ${s}`).join('\n')}
           '检查拼写是否正确'
         ],
         alternativeTools: [
-          { tool: 'get_guide', reason: '获取功能模块的完整文档', exampleArgs: { topic: 'message' } },
+          { tool: 'get_guide', reason: '获取功能模块的完整文档', exampleArgs: { topic: 'message', platform, sdkVersion } },
           { tool: 'search_source', reason: '搜索 UIKit 源码', exampleArgs: { query } },
           { tool: 'smart_assist', reason: '用自然语言描述需求', exampleArgs: { query: `如何使用 ${query}` } }
         ]
@@ -511,22 +625,26 @@ ${error.solutions.map((s: any, i: number) => `${i + 1}. ${s}`).join('\n')}
 
     resultText += `# API 搜索结果：${query}
 
+${DOCUMENT_CITATION_INSTRUCTIONS}
+
 找到 ${resultsWithEvidence.length} 个相关 API：
 
 ${resultsWithEvidence.map((r, i) => `
 ## ${i + 1}. ${r.name}
 
-**模块**: ${r.moduleName} (${r.module})
+**模块**: ${r.moduleName}
+document_name：${r.moduleName}${formatOfficialDocLink(r.officialUrl)}
+**SDK 版本**: ${r.sdkVersion}
 **平台**: ${r.platform}
 **层级**: ${r.layer}${r.component ? `\n**组件**: ${r.component}` : ''}
+${r.sectionTitle ? `**命中章节**: ${r.sectionTitle}\n` : ''}
 **描述**: ${r.description}
-**证据**: ${r.docPath}#${r.module}
 **相关性**: ${r.score.toFixed(0)} 分
 `).join('\n')}
 
 ---
 
-💡 提示：使用 \`read_doc\` 工具可以查看完整的 API 文档内容。
+💡 提示：使用结构化结果中的 readTool 可以查看完整的 API 文档内容。
 `;
 
     return {
@@ -535,7 +653,14 @@ ${resultsWithEvidence.map((r, i) => `
           type: 'text',
           text: resultText
         }
-      ]
+      ],
+      structuredContent: {
+        results: resultsWithEvidence.map(r => ({
+          ...r,
+          document_name: r.moduleName,
+          readTool: { name: 'read_doc', arguments: { path: r.docPath, platform: r.platform, sdkVersion: r.sdkVersion } },
+        })),
+      },
     };
   }
 
@@ -544,7 +669,7 @@ ${resultsWithEvidence.map((r, i) => `
    * 支持智能交互引导
    */
   private async handleSearchSource(args: any) {
-    const { query, platform, component = 'all', limit = 10 } = args;
+    const { query, platform, sdkVersion, component = 'all', limit = 10 } = args;
 
 
     if (typeof query !== 'string' || !query.trim()) {
@@ -579,7 +704,7 @@ ${resultsWithEvidence.map((r, i) => `
       return builder.build();
     }
 
-    const { results, ambiguity } = this.sourceSearch.search(query, component, limit, platform);
+    const { results, ambiguity } = this.sourceSearch.search(query, component, limit, platform, sdkVersion as SdkVersion);
     const resultsWithEvidence = results.map(result => {
       const evidence = (result.matchedSymbols || [])
         .filter(symbol => typeof symbol.line === 'number')
@@ -663,6 +788,7 @@ ${resultsWithEvidence.map((r, i) => `
 ${resultsWithEvidence.map(({ result: r, evidence }, i) => `
 ## ${i + 1}. ${r.path}
 
+**SDK 版本**: ${r.sdkVersion}
 **组件**: ${r.component}
 **描述**: ${r.description}
 **包含的类**: ${r.classes.join(', ') || '无'}
@@ -702,27 +828,32 @@ ${r.matchedSymbols.map(s => {
    * 处理 get_guide
    */
   private async handleGetGuide(args: any) {
-    const { topic, platform } = args;
+    const { topic, platform, sdkVersion } = args;
 
-    const guidePath = this.docSearch.getGuidePath(topic, platform);
+    const guidePath = this.docSearch.getGuidePath(topic, platform as Platform, sdkVersion as SdkVersion);
 
     if (!guidePath) {
-      throw new Error(`未找到平台 "${platform}" 主题 "${topic}" 的指南`);
+      throw new Error(`未找到 ${sdkVersion}/${platform} 主题 "${topic}" 的指南`);
     }
 
+    const redirect = this.docSearch.getDocumentRedirect(guidePath);
+    if (redirect) return this.documentRedirectResponse(redirect);
     const content = this.docSearch.readDoc(guidePath);
 
     if (!content) {
       throw new Error(`无法读取指南文档: ${guidePath}`);
     }
 
+    const documentName = extractDocumentName(content);
+    const officialUrl = this.docSearch.getOfficialUrl(guidePath);
     return {
       content: [
         {
           type: 'text',
-          text: `# ${topic} 指南 (${platform})\n\n${content}`
+          text: `# ${topic} 指南 (${sdkVersion}/${platform})\n\n${DOCUMENT_CITATION_INSTRUCTIONS}\n${documentName ? `document_name：${documentName}` : ''}${formatOfficialDocLink(officialUrl)}\n\n${content}`
         }
-      ]
+      ],
+      structuredContent: { ...(documentName ? { document_name: documentName } : {}), officialUrl, path: guidePath },
     };
   }
 
@@ -731,7 +862,7 @@ ${r.matchedSymbols.map(s => {
    * 支持智能交互引导
    */
   private async handleDiagnose(args: any) {
-    const { symptom } = args;
+    const { symptom, platform, sdkVersion } = args;
 
     if (typeof symptom !== 'string' || !symptom.trim()) {
       throw new Error('symptom 参数必须是非空字符串');
@@ -762,11 +893,11 @@ ${r.matchedSymbols.map(s => {
           { label: '群组问题', value: 'group', description: '群组操作失败' }
         ]
       });
-      builder.addSuggestedTool('lookup_error', '如果有错误码，可以直接查询', { code: 508 });
+      builder.addSuggestedTool('lookup_error', '如果有错误码，可以直接查询', { code: 508, platform, sdkVersion });
       return builder.build();
     }
 
-    const errors = this.docSearch.diagnose(symptom);
+    const errors = this.docSearch.diagnose(symptom, platform as Platform, sdkVersion as SdkVersion);
 
     // === 无诊断结果时的交互引导 ===
     if (errors.length === 0) {
@@ -781,8 +912,8 @@ ${r.matchedSymbols.map(s => {
           '描述操作步骤和期望结果'
         ],
         alternativeTools: [
-          { tool: 'lookup_error', reason: '如果有错误码，直接查询错误码', exampleArgs: { code: 508 } },
-          { tool: 'search_api', reason: '搜索相关功能的 API 文档', exampleArgs: { query: symptom } },
+          { tool: 'lookup_error', reason: '如果有错误码，直接查询错误码', exampleArgs: { code: 508, platform, sdkVersion } },
+          { tool: 'search_api', reason: '搜索相关功能的 API 文档', exampleArgs: { query: symptom, platform, sdkVersion } },
           { tool: 'diagnose_build_error', reason: '如果是编译错误，使用构建错误诊断', exampleArgs: { errorMessage: symptom } }
         ]
       });
@@ -808,8 +939,10 @@ ${errors.map((e, i) => `
 ## ${i + 1}. 错误码 ${e.code} - ${e.name}
 
 **模块**: ${e.module}
+**SDK 版本**: ${e.sdkVersion}
+**平台**: ${e.platform}
 **描述**: ${e.brief}
-**证据**: data/docs/index.json#errorCodeIndex.${e.code}
+**查询依据**: 错误码 ${e.code}（${e.name}）【来源：文档工具查询】
 
 ### 可能原因
 ${e.causes.map((c: any, j: number) => `${j + 1}. ${c}`).join('\n')}
@@ -835,25 +968,42 @@ ${e.solutions.map((s: any, j: number) => `${j + 1}. ${s}`).join('\n')}
    * 处理 read_doc
    */
   private async handleReadDoc(args: any) {
-    const { path } = args;
+    const { path, platform, sdkVersion, startLine, endLine } = args;
 
     if (typeof path !== 'string' || !path.trim()) {
       throw new Error('path 参数必须是非空字符串');
     }
 
-    const content = this.docSearch.readDoc(path);
+    if (!this.docSearch.isDocumentInScope(path, platform as Platform, sdkVersion as SdkVersion)) {
+      throw new Error(`文档 ${path} 不属于 ${sdkVersion}/${platform}，请使用 search_api 返回的完整路径`);
+    }
+
+    const redirect = this.docSearch.getDocumentRedirect(path);
+    if (redirect) return this.documentRedirectResponse(redirect);
+    const content = this.docSearch.readDoc(path, startLine, endLine);
 
     if (!content) {
       throw new Error(`无法读取文档: ${path}`);
     }
 
+    const documentName = extractDocumentName(this.docSearch.readDoc(path) || '');
+    const officialUrl = this.docSearch.getOfficialUrl(path);
     return {
       content: [
         {
           type: 'text',
-          text: content
+          text: `${DOCUMENT_CITATION_INSTRUCTIONS}\n${documentName ? `document_name：${documentName}` : ''}${formatOfficialDocLink(officialUrl)}\n\n${content}`
         }
-      ]
+      ],
+      structuredContent: { ...(documentName ? { document_name: documentName } : {}), officialUrl, path },
+    };
+  }
+
+  private documentRedirectResponse(redirect: NonNullable<ReturnType<DocSearch['getDocumentRedirect']>>) {
+    return {
+      content: [{ type: 'text' as const, text: `${redirect.title ? `document_name：${redirect.title}\n` : ''}上游页面指向另一篇文档，请使用结构化结果中的 readTool 读取原文。${formatOfficialDocLink(redirect.officialUrl)}` }],
+      structuredContent: { ...(redirect.title ? { document_name: redirect.title } : {}),
+        ...(redirect.fragment ? { anchor: redirect.fragment } : {}), officialUrl: redirect.officialUrl, readTool: redirect.readTool },
     };
   }
 
@@ -872,7 +1022,7 @@ ${e.solutions.map((s: any, j: number) => `${j + 1}. ${s}`).join('\n')}
   }
 
   private async handleReadSource(args: any) {
-    const { path, symbol, component = 'all', startLine, endLine } = args;
+    const { path, symbol, component = 'all', platform, sdkVersion, startLine, endLine } = args;
 
     if (!path && !symbol) {
       throw new Error('path 或 symbol 必须至少提供一个');
@@ -887,8 +1037,8 @@ ${e.solutions.map((s: any, j: number) => `${j + 1}. ${s}`).join('\n')}
       const componentFilter = component === 'all' ? undefined : component;
       const classMatch = symbolName.split('.')[0];
 
-      const classSymbol = this.sourceSearch.findClass(classMatch, componentFilter || undefined);
-      const memberSymbol = this.sourceSearch.findClassMembers(classMatch, componentFilter || undefined)
+      const classSymbol = this.sourceSearch.findClass(classMatch, sdkVersion as SdkVersion, componentFilter || undefined, platform);
+      const memberSymbol = this.sourceSearch.findClassMembers(classMatch, sdkVersion as SdkVersion, componentFilter || undefined, platform)
         .find(s => s.name === symbolName);
       const targetSymbol = memberSymbol || classSymbol;
 
@@ -901,13 +1051,16 @@ ${e.solutions.map((s: any, j: number) => `${j + 1}. ${s}`).join('\n')}
     if (!resolvedPath) {
       throw new Error('无法定位源码文件路径');
     }
+    if (!this.sourceSearch.isSourceInScope(resolvedPath, platform, sdkVersion as SdkVersion)) {
+      throw new Error(`源码 ${resolvedPath} 不属于 ${sdkVersion}/${platform}，请使用 search_source 返回的完整路径`);
+    }
 
     if (startLine !== undefined && endLine !== undefined) {
-      content = this.sourceSearch.getFileLines(resolvedPath, startLine, endLine);
+      content = this.sourceSearch.getFileLines(resolvedPath, startLine, endLine, platform, sdkVersion as SdkVersion);
     } else if (resolvedRange) {
-      content = this.sourceSearch.getFileLines(resolvedPath, resolvedRange.startLine, resolvedRange.endLine);
+      content = this.sourceSearch.getFileLines(resolvedPath, resolvedRange.startLine, resolvedRange.endLine, platform, sdkVersion as SdkVersion);
     } else {
-      content = this.sourceSearch.readSource(resolvedPath);
+      content = this.sourceSearch.readSource(resolvedPath, platform, sdkVersion as SdkVersion);
     }
 
     if (!content) {
@@ -928,9 +1081,9 @@ ${e.solutions.map((s: any, j: number) => `${j + 1}. ${s}`).join('\n')}
    * 处理 list_config_options
    */
   private async handleListConfigOptions(args: any) {
-    const { component = 'all', platform } = args;
+    const { component = 'all', platform, sdkVersion } = args;
 
-    const configs = this.configSearch.listConfigOptions(component, platform);
+    const configs = this.configSearch.listConfigOptions(component, sdkVersion as SdkVersion, platform);
 
     if (Object.keys(configs).length === 0) {
       return {
@@ -989,9 +1142,9 @@ ${e.solutions.map((s: any, j: number) => `${j + 1}. ${s}`).join('\n')}
    * 处理 get_extension_points
    */
   private async handleGetExtensionPoints(args: any) {
-    const { component = 'all', type = 'all', platform } = args;
+    const { component = 'all', type = 'all', platform, sdkVersion } = args;
 
-    const extensionPoints = this.configSearch.getExtensionPoints(component, type, platform);
+    const extensionPoints = this.configSearch.getExtensionPoints(component, type, platform, sdkVersion as SdkVersion);
 
     if (Object.keys(extensionPoints).length === 0) {
       return {
@@ -1081,13 +1234,13 @@ ${e.solutions.map((s: any, j: number) => `${j + 1}. ${s}`).join('\n')}
    * 处理 get_config_usage
    */
   private async handleGetConfigUsage(args: any) {
-    const { propertyName, component = 'all', platform } = args;
+    const { propertyName, component = 'all', platform, sdkVersion } = args;
 
     if (typeof propertyName !== 'string' || !propertyName.trim()) {
       throw new Error('propertyName 参数必须是非空字符串');
     }
 
-    const usage = this.configSearch.getConfigUsage(propertyName, component, platform);
+    const usage = this.configSearch.getConfigUsage(propertyName, component, platform, sdkVersion as SdkVersion);
 
     if (!usage) {
       return {

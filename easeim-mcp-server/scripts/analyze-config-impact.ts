@@ -45,6 +45,7 @@ interface ConfigImpact {
 interface ImpactAnalysis {
   version: string;
   generatedAt: string;
+  sdkVersions: string[];
   totalConfigs: number;
   byComponent: Record<string, ConfigImpact[]>;
   byCategory: Record<string, ConfigImpact[]>;
@@ -55,13 +56,17 @@ function loadConfigIndex(): any {
   return JSON.parse(content);
 }
 
-function searchUsage(propertyName: string, searchDir: string): Usage[] {
+function searchUsage(propertyName: string, searchDir: string, sdkVersion: string): Usage[] {
   const usages: Usage[] = [];
   function searchInFile(filePath: string) {
     const content = fs.readFileSync(filePath, 'utf-8');
     const lines = content.split('\n');
-    const relativePath = path.relative(RAW_SOURCES_DIR, filePath);
-    const patterns = [new RegExp(`Appearance\.${propertyName}\b`, 'g'), new RegExp(`Appearance\.default\.${propertyName}\b`, 'g')];
+    const relativeParts = path.relative(searchDir, filePath).split(path.sep);
+    if (relativeParts[0] === 'harmonyos') relativeParts[0] = 'harmony';
+    if (relativeParts[0] === 'react-native') relativeParts[0] = 'rn';
+    const relativePath = path.join(sdkVersion, ...relativeParts).split(path.sep).join('/');
+    const escapedPropertyName = propertyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const patterns = [new RegExp(`Appearance\\.${escapedPropertyName}\\b`), new RegExp(`Appearance\\.default\\.${escapedPropertyName}\\b`)];
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
@@ -86,16 +91,17 @@ function searchUsage(propertyName: string, searchDir: string): Usage[] {
     }
   }
 
-  function traverse(dir: string) {
+  function traverse(dir: string, root: boolean = false) {
     if (!fs.existsSync(dir)) return;
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
+      if (root && searchDir === RAW_SOURCES_DIR && ['4.x', '5.x'].includes(entry.name)) continue;
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) traverse(fullPath);
       else if (entry.isFile() && entry.name.endsWith('.swift')) searchInFile(fullPath);
     }
   }
-  traverse(searchDir);
+  traverse(searchDir, true);
   return usages;
 }
 
@@ -123,14 +129,21 @@ function main() {
   const byComponent: Record<string, ConfigImpact[]> = {};
   const byCategory: Record<string, ConfigImpact[]> = {};
   let totalConfigs = 0;
+  const sdkVersions = new Set<string>();
 
   for (const [compName, config] of Object.entries(configIndex.components) as [string, any][]) {
     if (config.configProperties.length === 0) continue;
     console.log(`\n📦 分析 ${compName}...`);
     const impacts: ConfigImpact[] = [];
-    // 在整个 RAW_SOURCES_DIR 下搜索，因为配置项可能被跨组件使用
+    const [sdkVersion, platform, component] = compName.split('/');
+    sdkVersions.add(sdkVersion);
+    const explicitVersionRoot = path.join(RAW_SOURCES_DIR, sdkVersion);
+    const platformCandidates = platform === 'harmony' ? ['harmony', 'harmonyos'] : platform === 'rn' ? ['rn', 'react-native'] : [platform];
+    const hasExplicitComponent = platformCandidates.some(candidate => fs.existsSync(path.join(explicitVersionRoot, candidate, component)));
+    const versionSourceRoot = hasExplicitComponent ? explicitVersionRoot : RAW_SOURCES_DIR;
+    // 在同一 SDK 版本的整个源码目录下搜索，因为配置项可能被跨组件使用。
     for (const prop of config.configProperties) {
-      const usages = searchUsage(prop.name, RAW_SOURCES_DIR);
+      const usages = searchUsage(prop.name, versionSourceRoot, sdkVersion);
       const affectedComponents = [...new Set(usages.map(u => u.component))].filter(c => c !== 'Unknown');
       const category = categorizeConfig(prop);
       impacts.push({ property: prop, usageCount: usages.length, usages: usages.slice(0, 10), affectedComponents, category, summary: `影响 ${affectedComponents.length} 个组件` });
@@ -142,7 +155,7 @@ function main() {
   }
 
   if (!fs.existsSync(OUTPUT_DIR)) fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-  fs.writeFileSync(OUTPUT_FILE, JSON.stringify({ version: '2.0.0', generatedAt: new Date().toISOString(), totalConfigs, byComponent, byCategory }, null, 2));
+  fs.writeFileSync(OUTPUT_FILE, JSON.stringify({ version: '3.0.0', generatedAt: new Date().toISOString(), sdkVersions: Array.from(sdkVersions), totalConfigs, byComponent, byCategory }, null, 2));
   console.log(`\n✅ 分析完成！总计 ${totalConfigs} 个配置项`);
 }
 

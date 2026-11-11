@@ -43,9 +43,14 @@ export class ToolLogger {
     const line = JSON.stringify(entry);
 
     if (ToolLogger.logPath) {
-      ToolLogger.ensureDir();
-      fs.appendFileSync(ToolLogger.logPath, `${line}\n`);
-      return;
+      try {
+        ToolLogger.ensureDir();
+        fs.appendFileSync(ToolLogger.logPath, `${line}\n`);
+        return;
+      } catch (error) {
+        console.error(`ToolLogger 无法写入 ${ToolLogger.logPath}，改用 stderr:`, error);
+        ToolLogger.logPath = '';
+      }
     }
 
     console.error(line);

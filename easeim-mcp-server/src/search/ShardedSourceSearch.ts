@@ -13,12 +13,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import type { SourceSearchResult, CodeSymbol, AmbiguityDetection } from '../types/index.js';
+import type { SourceSearchResult, CodeSymbol, AmbiguityDetection, SdkVersion } from '../types/index.js';
 import { InvertedIndex, IndexedDocument, SearchResult as IndexSearchResult } from './InvertedIndex.js';
 import { QueryExpander } from '../intelligence/QueryExpander.js';
 import { AmbiguityDetector } from './AmbiguityDetector.js';
 import { SearchPipeline } from './SearchPipeline.js';
 import { normalizePlatform } from '../utils/platform.js';
+import { normalizeSdkVersion } from '../utils/sdkVersion.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,13 +30,16 @@ interface ShardManifest {
   version: string;
   lastUpdated: string;
   platforms: string[];
+  sdkVersions: SdkVersion[];
   shards: {
-    [component: string]: {
-      path: string;
-      fileCount: number;
-      symbolCount: number;
-      sizeBytes: number;
-      classes: string[];
+    [sdkVersion: string]: {
+      [component: string]: {
+        path: string;
+        fileCount: number;
+        symbolCount: number;
+        sizeBytes: number;
+        classes: string[];
+      };
     };
   };
   totalFiles: number;
@@ -51,10 +55,12 @@ interface SourceFile {
   keywords?: string[];
   description?: string;
   tags?: string[];
+  sdkVersion: SdkVersion;
 }
 
 interface ComponentShard {
   component: string;
+  sdkVersion: SdkVersion;
   version: string;
   lastUpdated: string;
   platform: string;
@@ -180,17 +186,18 @@ export class ShardedSourceSearch {
   /**
    * 加载指定组件的分片（带缓存）
    */
-  private loadShard(component: string): CachedShard {
+  private loadShard(sdkVersion: SdkVersion, component: string): CachedShard {
+    const cacheKey = `${sdkVersion}/${component}`;
     // 检查缓存
-    const cached = this.shardCache.get(component);
+    const cached = this.shardCache.get(cacheKey);
     if (cached) {
       return cached;
     }
 
     const manifest = this.loadManifest();
-    const shardInfo = manifest.shards[component];
+    const shardInfo = manifest.shards[sdkVersion]?.[component];
     if (!shardInfo) {
-      throw new Error(`Shard not found: ${component}`);
+      throw new Error(`Shard not found: ${sdkVersion}/${component}`);
     }
 
     // 加载分片文件
@@ -232,6 +239,7 @@ export class ShardedSourceSearch {
           type: 'file',
           path: file.path,
           component: file.component,
+          sdkVersion: file.sdkVersion,
           platform: normalizePlatform(file.platform),
           classes: file.classes,
           lines: file.lines,
@@ -262,6 +270,7 @@ export class ShardedSourceSearch {
           endLine: symbol.endLine,
           platform: normalizePlatform(symbolPlatform),
           component: shard.component,
+          sdkVersion: shard.sdkVersion,
           line: symbol.line,
           signature: symbol.signature,
         }
@@ -276,33 +285,37 @@ export class ShardedSourceSearch {
       lastAccess: Date.now(),
     };
 
-    this.shardCache.set(component, cachedShard);
+    this.shardCache.set(cacheKey, cachedShard);
     return cachedShard;
   }
 
   /**
    * 获取所有可用组件
    */
-  getComponents(): string[] {
+  getComponents(sdkVersion: SdkVersion): string[] {
     const manifest = this.loadManifest();
-    return Object.keys(manifest.shards);
+    return Object.keys(manifest.shards[sdkVersion] || {});
+  }
+
+  getAvailableSdkVersions(): SdkVersion[] {
+    return this.loadManifest().sdkVersions || [];
   }
 
   /**
    * 获取组件统计信息
    */
-  getComponentStats(component: string): {
+  getComponentStats(sdkVersion: SdkVersion, component: string): {
     fileCount: number;
     symbolCount: number;
     sizeKB: number;
     topClasses: string[];
   } | null {
     const manifest = this.loadManifest();
-    const info = manifest.shards[component];
+    const info = manifest.shards[sdkVersion]?.[component];
     if (!info) return null;
 
     // 尝试从缓存获取更详细的信息
-    const cached = this.shardCache.get(component);
+    const cached = this.shardCache.get(`${sdkVersion}/${component}`);
     if (cached) {
       return {
         fileCount: info.fileCount,
@@ -327,7 +340,8 @@ export class ShardedSourceSearch {
     query: string,
     component: string = 'all',
     limit: number = 10,
-    platform?: string
+    platform?: string,
+    sdkVersion: SdkVersion = '4.x'
   ): {
     results: SourceSearchResult[];
     ambiguity: AmbiguityDetection;
@@ -336,12 +350,14 @@ export class ShardedSourceSearch {
   } {
     const manifest = this.loadManifest();
     const normalizedPlatform = platform ? normalizePlatform(platform) : undefined;
+    const normalizedSdkVersion = normalizeSdkVersion(sdkVersion) as SdkVersion;
+    const versionShards = manifest.shards[normalizedSdkVersion] || {};
 
     const prepared = this.pipeline.prepareQuery(query);
 
     // 确定要搜索的组件
     const targetComponents = component === 'all'
-      ? Object.keys(manifest.shards)
+      ? Object.keys(versionShards)
       : [component];
 
     // 收集所有结果
@@ -349,10 +365,10 @@ export class ShardedSourceSearch {
     const loadedShards: string[] = [];
 
     for (const comp of targetComponents) {
-      if (!manifest.shards[comp]) continue;
+      if (!versionShards[comp]) continue;
 
-      const cached = this.loadShard(comp);
-      loadedShards.push(comp);
+      const cached = this.loadShard(normalizedSdkVersion, comp);
+      loadedShards.push(`${normalizedSdkVersion}/${comp}`);
       const fileMap = new Map(cached.shard.files.map(file => [file.path, file]));
 
       // 使用倒排索引搜索
@@ -382,6 +398,7 @@ export class ShardedSourceSearch {
           const sourceFile = fileMap.get(path);
           resultMap.set(path, {
             path,
+            sdkVersion: normalizedSdkVersion,
             component: comp,
             description: `来自 ${comp} 的源文件`,
             classes: sourceFile?.classes || result.metadata.classes || [],
@@ -412,6 +429,7 @@ export class ShardedSourceSearch {
           if (!existing) {
             resultMap.set(path, {
               path,
+              sdkVersion: normalizedSdkVersion,
               component: comp,
               description: `来自 ${comp} 的源文件`,
               classes: sourceFile.classes || [],
@@ -514,19 +532,23 @@ export class ShardedSourceSearch {
   /**
    * 查找类定义
    */
-  findClass(className: string, component?: string): CodeSymbol | null {
+  findClass(className: string, sdkVersion: SdkVersion, component?: string, platform?: string): CodeSymbol | null {
     const manifest = this.loadManifest();
-    const targetComponents = component && component !== 'all' ? [component] : Object.keys(manifest.shards);
+    const versionShards = manifest.shards[sdkVersion] || {};
+    const targetComponents = component && component !== 'all' ? [component] : Object.keys(versionShards);
+    const normalizedPlatform = platform ? normalizePlatform(platform) : undefined;
 
     for (const comp of targetComponents) {
       // 先检查清单中是否包含该类
-      const shardInfo = manifest.shards[comp];
+      const shardInfo = versionShards[comp];
+      if (!shardInfo) continue;
       if (!shardInfo.classes.includes(className)) continue;
 
-      const cached = this.loadShard(comp);
+      const cached = this.loadShard(sdkVersion, comp);
       const symbol = cached.shard.symbols.find(
         s => (s.type === 'class' || s.type === 'struct' || s.type === 'protocol' || s.type === 'interface' || s.type === 'enum' || s.type === 'mixin') &&
-             s.name === className
+             s.name === className &&
+             (!normalizedPlatform || normalizePlatform(cached.shard.files.find(file => file.path === s.file)?.platform || '') === normalizedPlatform)
       );
 
       if (symbol) return symbol;
@@ -538,18 +560,22 @@ export class ShardedSourceSearch {
   /**
    * 查找类成员
    */
-  findClassMembers(className: string, component?: string): CodeSymbol[] {
+  findClassMembers(className: string, sdkVersion: SdkVersion, component?: string, platform?: string): CodeSymbol[] {
     const manifest = this.loadManifest();
-    const targetComponents = component && component !== 'all' ? [component] : Object.keys(manifest.shards);
+    const versionShards = manifest.shards[sdkVersion] || {};
+    const targetComponents = component && component !== 'all' ? [component] : Object.keys(versionShards);
     const members: CodeSymbol[] = [];
+    const normalizedPlatform = platform ? normalizePlatform(platform) : undefined;
 
     for (const comp of targetComponents) {
-      const shardInfo = manifest.shards[comp];
+      const shardInfo = versionShards[comp];
+      if (!shardInfo) continue;
       if (!shardInfo.classes.includes(className)) continue;
 
-      const cached = this.loadShard(comp);
+      const cached = this.loadShard(sdkVersion, comp);
       const classMembers = cached.shard.symbols.filter(
-        s => s.owner === className || s.name.startsWith(`${className}.`)
+        s => (s.owner === className || s.name.startsWith(`${className}.`)) &&
+          (!normalizedPlatform || normalizePlatform(cached.shard.files.find(file => file.path === s.file)?.platform || '') === normalizedPlatform)
       );
 
       members.push(...classMembers);
@@ -561,9 +587,25 @@ export class ShardedSourceSearch {
   /**
    * 读取源码文件
    */
-  readSource(filePath: string): string | null {
+  isSourceInScope(filePath: string, platform: string, sdkVersion: SdkVersion): boolean {
+    const normalizedPlatform = normalizePlatform(platform);
+    const normalizedPath = filePath.split(path.sep).join('/').replace(/^\.\//, '');
+    if (!normalizedPath.startsWith(`${sdkVersion}/${normalizedPlatform}/`)) return false;
+    const resolved = path.resolve(this.sourcesDir, normalizedPath);
+    return resolved.startsWith(`${path.resolve(this.sourcesDir)}${path.sep}`);
+  }
+
+  readSource(filePath: string, platform: string, sdkVersion: SdkVersion): string | null {
     try {
-      const fullPath = path.join(this.sourcesDir, filePath);
+      if (!this.isSourceInScope(filePath, platform, sdkVersion)) return null;
+      let fullPath = path.join(this.sourcesDir, filePath);
+      if (!fs.existsSync(fullPath) && filePath.startsWith('4.x/')) {
+        const legacyPath = filePath.slice('4.x/'.length);
+        fullPath = path.join(this.sourcesDir, legacyPath);
+        if (!fs.existsSync(fullPath) && legacyPath.startsWith('harmony/')) {
+          fullPath = path.join(this.sourcesDir, legacyPath.replace(/^harmony\//, 'harmonyos/'));
+        }
+      }
       return fs.readFileSync(fullPath, 'utf-8');
     } catch {
       return null;
@@ -573,8 +615,8 @@ export class ShardedSourceSearch {
   /**
    * 读取指定行范围的源码
    */
-  getFileLines(filePath: string, startLine: number, endLine: number): string | null {
-    const content = this.readSource(filePath);
+  getFileLines(filePath: string, startLine: number, endLine: number, platform: string, sdkVersion: SdkVersion): string | null {
+    const content = this.readSource(filePath, platform, sdkVersion);
     if (!content) return null;
 
     const lines = content.split('\n');
@@ -602,9 +644,9 @@ export class ShardedSourceSearch {
   /**
    * 预加载指定组件（可选优化）
    */
-  preload(components: string[]): void {
+  preload(sdkVersion: SdkVersion, components: string[]): void {
     for (const comp of components) {
-      this.loadShard(comp);
+      this.loadShard(sdkVersion, comp);
     }
   }
 

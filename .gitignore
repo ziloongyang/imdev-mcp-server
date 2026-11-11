@@ -2,3 +2,26 @@
 .spec-workflow/user-templates/README.md
 .agent
 .cursor
+.DS_Store
+
+# Local configuration and development output
+.env
+.env.*
+!.env.example
+/prompt.txt
+/node_modules/
+/logs/
+/easeim-mcp-server/logs/
+/easeim-mcp-server/tmp/
+*.log
+
+# Local release artifacts and auto-increment state
+releases/
+easeim-mcp-server/.docs-previous/
+easeim-mcp-server/.docs-daily.lock/
+easeim-mcp-server/data/.docs-sync-*/
+easeim-mcp-server/data/docs.sync-lock/
+
+# Rebuilt from the GitHub documentation repository
+/raw-materials/docs/
+/easeim-mcp-server/data/docs/

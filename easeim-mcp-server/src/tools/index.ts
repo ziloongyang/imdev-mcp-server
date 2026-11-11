@@ -3,8 +3,59 @@
  */
 
 import { PLATFORM_INPUT_VALUES } from '../utils/platform.js';
+import { SDK_VERSION_INPUT_VALUES } from '../utils/sdkVersion.js';
+
+const SDK_VERSION_PROPERTY = {
+  type: 'string',
+  enum: SDK_VERSION_INPUT_VALUES,
+  description: '环信 IM SDK 文档版本，可选：4.x、5.x（也接受 v4、v5、4、5）'
+} as const;
 
 export const TOOLS = [
+  {
+    name: 'get_doc_url',
+    description: '查找环信官方文档链接。传 path（MCP docPath 或 GitHub 的 docs/... 路径）精确查询，或传 query 按标题、API 或知识点搜索。SDK 文档搜索同时传 platform 和 sdkVersion；通用文档可传 module。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'MCP 文档路径或 GitHub 仓库中的 docs/... 路径' },
+        query: { type: 'string', description: '文档标题、文件名、API 名称或知识点' },
+        platform: { type: 'string', enum: PLATFORM_INPUT_VALUES },
+        sdkVersion: SDK_VERSION_PROPERTY,
+        module: { type: 'string', enum: ['product', 'value-added'], description: '筛选产品或增值服务文档' },
+        limit: { type: 'number', description: '最多返回的官网链接数，1 至 10，默认 5' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'search_general_docs',
+    description: '搜索产品介绍、套餐、控制台及增值服务（推送、翻译、语音转文字、内容审核等）文档。不要求平台或 SDK 版本；涉及具体接口时须核对原文的平台及版本限制，不能假定兼容所有版本。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '搜索关键词，可包含平台或版本限定，如 Android 语音转文字' },
+        module: { type: 'string', enum: ['product', 'value-added'], description: '可选：仅搜索产品介绍或增值服务' },
+        limit: { type: 'number', description: '结果数量，1 至 20 的整数，默认 5' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'read_general_doc',
+    description: '读取 search_general_docs 返回的产品或增值服务文档；支持行范围。适用平台及 SDK 版本以文档正文为准。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '完整文档路径，例如 value-added/stt/voice_to_text_android.md' },
+        startLine: { type: 'number', description: '可选的起始行号，从 1 开始' },
+        endLine: { type: 'number', description: '可选的结束行号，包含该行' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  },
   {
     name: 'lookup_error',
     description: '查询环信 IM SDK 错误码的含义、原因和解决方案',
@@ -19,9 +70,10 @@ export const TOOLS = [
           type: 'string',
           enum: PLATFORM_INPUT_VALUES,
           description: '指定平台，可选：ios, android, web, flutter, unity, rn, harmony'
-        }
+        },
+        sdkVersion: SDK_VERSION_PROPERTY
       },
-      required: ['code', 'platform'],
+      required: ['code', 'platform', 'sdkVersion'],
       additionalProperties: false
     }
   },
@@ -54,9 +106,10 @@ export const TOOLS = [
           type: 'number',
           description: '返回结果数量限制，默认 10',
           default: 10
-        }
+        },
+        sdkVersion: SDK_VERSION_PROPERTY
       },
-      required: ['query', 'platform'],
+      required: ['query', 'platform', 'sdkVersion'],
       additionalProperties: false
     }
   },
@@ -75,6 +128,7 @@ export const TOOLS = [
           enum: PLATFORM_INPUT_VALUES,
           description: '指定平台，可选：ios, android, web, flutter, unity, rn, harmony'
         },
+        sdkVersion: SDK_VERSION_PROPERTY,
         component: {
           type: 'string',
           enum: ['EaseChatUIKit', 'EaseCallUIKit', 'EaseChatroomUIKit', 'all'],
@@ -87,7 +141,7 @@ export const TOOLS = [
           default: 10
         }
       },
-      required: ['query', 'platform'],
+      required: ['query', 'platform', 'sdkVersion'],
       additionalProperties: false
     }
   },
@@ -106,9 +160,10 @@ export const TOOLS = [
           type: 'string',
           enum: PLATFORM_INPUT_VALUES,
           description: '指定平台，可选：ios, android, web, flutter, unity, rn, harmony'
-        }
+        },
+        sdkVersion: SDK_VERSION_PROPERTY
       },
-      required: ['topic', 'platform'],
+      required: ['topic', 'platform', 'sdkVersion'],
       additionalProperties: false
     }
   },
@@ -126,9 +181,10 @@ export const TOOLS = [
           type: 'string',
           enum: PLATFORM_INPUT_VALUES,
           description: '指定平台，可选：ios, android, web, flutter, unity, rn, harmony'
-        }
+        },
+        sdkVersion: SDK_VERSION_PROPERTY
       },
-      required: ['symptom', 'platform'],
+      required: ['symptom', 'platform', 'sdkVersion'],
       additionalProperties: false
     }
   },
@@ -140,15 +196,24 @@ export const TOOLS = [
       properties: {
         path: {
           type: 'string',
-          description: '文档路径，如 "api/message_send.md"'
+          description: 'search_api 返回的版本化文档路径，如 "5.x/chatsdk/android/message_send.md"'
         },
         platform: {
           type: 'string',
           enum: PLATFORM_INPUT_VALUES,
           description: '指定平台，可选：ios, android, web, flutter, unity, rn, harmony'
+        },
+        sdkVersion: SDK_VERSION_PROPERTY,
+        startLine: {
+          type: 'number',
+          description: '可选，仅读取从该行开始的内容'
+        },
+        endLine: {
+          type: 'number',
+          description: '可选，仅读取到该行结束的内容'
         }
       },
-      required: ['path', 'platform'],
+      required: ['path', 'platform', 'sdkVersion'],
       additionalProperties: false
     }
   },
@@ -160,7 +225,7 @@ export const TOOLS = [
       properties: {
         path: {
           type: 'string',
-          description: '源码文件路径，相对于 sources/ 目录'
+          description: 'search_source 返回的版本化源码路径，如 "5.x/android/EaseChatUIKit/..."'
         },
         symbol: {
           type: 'string',
@@ -177,6 +242,7 @@ export const TOOLS = [
           enum: PLATFORM_INPUT_VALUES,
           description: '指定平台，可选：ios, android, web, flutter, unity, rn, harmony, windows'
         },
+        sdkVersion: SDK_VERSION_PROPERTY,
         startLine: {
           type: 'number',
           description: '起始行号（可选）'
@@ -186,7 +252,7 @@ export const TOOLS = [
           description: '结束行号（可选）'
         }
       },
-      required: ['platform'],
+      required: ['platform', 'sdkVersion'],
 
       additionalProperties: false
     }
@@ -207,9 +273,10 @@ export const TOOLS = [
           type: 'string',
           enum: PLATFORM_INPUT_VALUES,
           description: '指定平台，可选：ios, android, web, flutter, unity, rn, harmony'
-        }
+        },
+        sdkVersion: SDK_VERSION_PROPERTY
       },
-      required: ['platform'],
+      required: ['platform', 'sdkVersion'],
       additionalProperties: false
     }
   },
@@ -235,9 +302,10 @@ export const TOOLS = [
           type: 'string',
           enum: PLATFORM_INPUT_VALUES,
           description: '指定平台，可选：ios, android, web, flutter, unity, rn, harmony'
-        }
+        },
+        sdkVersion: SDK_VERSION_PROPERTY
       },
-      required: ['platform'],
+      required: ['platform', 'sdkVersion'],
       additionalProperties: false
     }
   },
@@ -261,9 +329,10 @@ export const TOOLS = [
           type: 'string',
           enum: PLATFORM_INPUT_VALUES,
           description: '指定平台，可选：ios, android, web, flutter, unity, rn, harmony'
-        }
+        },
+        sdkVersion: SDK_VERSION_PROPERTY
       },
-      required: ['propertyName', 'platform'],
+      required: ['propertyName', 'platform', 'sdkVersion'],
       additionalProperties: false
     }
   },
@@ -272,7 +341,7 @@ export const TOOLS = [
   // ============================================================
   {
     name: 'smart_assist',
-    description: '🧠 智能助手 - 用自然语言描述你的需求，自动理解意图并提供最佳方案。支持上下文感知：自动记住对话历史，识别连续性问题（如"继续"、"更多细节"），并提供相关推荐。示例："我想自定义一个订单消息"、"如何添加发送位置的菜单"、"错误码 508 怎么解决"、"继续"、"更多细节"',
+    description: '🧠 智能助手 - 用自然语言描述功能、API、错误排查或 UI 需求。普通咨询优先使用问题/参数中的平台和版本，其次沿用会话；缺平台默认 ios、缺版本默认 4.x，回复明确标注兜底范围，客户端无需为缺失条件追问或猜填参数。明确指定但未收录的范围不替换。迁移查询例外：“4.x 如何升级到 5.x”未指定平台时汇总已有各端指南，缺来源/目标版本时根据 needs_clarification 追问；sdkVersion 不代表迁移方向，请在 query 中说明。同一 session_id 可续接。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -287,10 +356,11 @@ export const TOOLS = [
         platform: {
           type: 'string',
           enum: PLATFORM_INPUT_VALUES,
-          description: '指定平台，如 ios/android/web/flutter/rn/harmony/unity'
-        }
+          description: '(可选) 用户明确指定的平台；普通咨询缺失时沿用会话或默认 ios，迁移查询缺失时覆盖所有已有适用平台'
+        },
+        sdkVersion: SDK_VERSION_PROPERTY
       },
-      required: ['query', 'platform'],
+      required: ['query'],
       additionalProperties: false
     }
   },

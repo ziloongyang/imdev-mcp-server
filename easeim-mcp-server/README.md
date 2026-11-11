@@ -4,6 +4,43 @@
 
 支持两种传输方式：本地集成使用 stdio；服务器部署使用 Streamable HTTP。Docker 部署和远程客户端配置见仓库根目录 `README.md`。
 
+## 4.x / 5.x 文档版本支持
+
+文档检索按“SDK 主版本 + 平台”隔离，并支持产品组件过滤。同步脚本从 GitHub 生成以下运行时目录：
+
+```text
+data/docs/<4.x或5.x>/<chatsdk或chatuikit或calluikit>/<platform>/
+├── quickstart.md
+├── message_send.md
+└── error.md
+```
+
+`product/` 和 `value-added/` 位于 `data/docs/` 下，与版本目录并列。
+同一生成命令会将它们写入独立的 `general-index.json`；使用 `search_general_docs`
+和 `read_general_doc` 检索、读取，不要求平台或 SDK 版本，适用范围以原文为准。
+
+版本化 SDK 文档工具必须明确提供 `sdkVersion`：
+
+```json
+{
+  "name": "search_api",
+  "arguments": {
+    "query": "发送文本消息",
+    "platform": "android",
+    "sdkVersion": "5.x"
+  }
+}
+```
+
+`smart_assist` 可以从 `v4`、`5.x`、`SDK 5.1` 等表述中识别主版本。普通咨询优先使用用户明确指定的平台和版本，其次复用同一会话已确认的信息；仍缺平台时默认 **iOS**，仍缺版本时默认 **4.x**，并在回复中标注“默认兜底”。例如“如何发送消息”按 iOS / 4.x 查询，“Android 如何发送消息”按 Android / 4.x 查询。切换平台时不会沿用旧平台的版本；默认值不会作为用户已确认的配置保存。明确指定但没有资料的范围不会被默认值替换。
+
+迁移查询单独识别来源与目标版本：`smart_assist query="4.x 如何升级到 5.x"` 无需平台参数，
+会汇总已有且适用的 Android、iOS、Web 迁移指南，返回原文摘要和完整指南读取参数。
+指定平台时严格限定该端，没有对应资料会明确提示；同一 `session_id` 可回复“Android”缩小范围。
+详见 [跨平台迁移查询](docs/VERSIONED_DOCS.md#跨平台迁移查询)。
+
+完整的导入、生成和调用说明见 [`docs/VERSIONED_DOCS.md`](docs/VERSIONED_DOCS.md)，项目变更见根目录 [`CHANGELOG.md`](../CHANGELOG.md)。
+
 ## 功能概览
 
 ```
@@ -35,12 +72,12 @@
 
 | 工具 | 描述 |
 |------|------|
-| `lookup_error` | 查询错误码含义、原因和解决方案 |
-| `search_api` | 搜索 API 文档，支持平台/层级过滤 |
+| `lookup_error` | 按 SDK 版本和平台查询错误码含义、原因和解决方案 |
+| `search_api` | 正文级搜索，支持版本/平台/层级/组件过滤 |
 | `search_source` | 搜索 UIKit 源码，支持组件过滤 |
-| `get_guide` | 获取集成指南和最佳实践 |
-| `diagnose` | 根据症状诊断错误原因 |
-| `read_doc` | 读取完整 API 文档 |
+| `get_guide` | 按版本和平台获取集成指南和最佳实践 |
+| `diagnose` | 在指定版本和平台内根据症状诊断错误原因 |
+| `read_doc` | 安全读取完整文档或指定行范围 |
 | `read_source` | 读取源码文件（支持行范围） |
 | `list_config_options` | 列出 Appearance 配置项 |
 | `get_extension_points` | 获取可继承类和协议 |
@@ -50,7 +87,7 @@
 
 | 工具 | 描述 |
 |------|------|
-| `smart_assist` | 🧠 自然语言智能助手，**支持上下文感知**，自动理解意图和连续性问题 |
+| `smart_assist` | 🧠 自然语言智能助手，支持上下文感知和 SDK 版本识别 |
 | `generate_code` | 📝 代码生成器，生成完整代码模板 |
 | `explain_class` | 📖 类解释器，说明继承关系和用法 |
 | `list_scenarios` | 📋 列出所有支持的开发场景 |
@@ -89,7 +126,7 @@ EASEIM_TOOL_LOG_PATH="/tmp/easeim-tool.log"
 ### 日志内容示例（JSONL）
 
 ```json
-{"log_version":"v1","timestamp":"2025-01-01T00:00:00.000Z","request_id":"...","session_id":"default","tool":{"name":"search_api","args":{"query":"发送消息"}},"response":{"type":"success","content_length":256},"timing_ms":{"total":12}}
+{"log_version":"v1","timestamp":"2026-09-04T00:00:00.000Z","request_id":"...","session_id":"default","tool":{"name":"search_api","args":{"query":"发送消息","platform":"android","sdkVersion":"4.x"}},"response":{"type":"success","content_length":256},"timing_ms":{"total":12}}
 ```
 
 ---
@@ -298,11 +335,11 @@ k1 = 1.2  // 词频饱和参数
 b = 0.75  // 文档长度归一化参数
 ```
 
-#### P2: 源码分片索引（按组件）
+#### P2: 源码分片索引（按版本和组件）
 
 | 优化项 | 实现 | 效果 |
 |--------|------|------|
-| **分片加载** | 按组件拆分索引文件 | 首次加载 98% 更快（0.5ms vs 23ms）|
+| **分片加载** | 按 SDK 版本和组件拆分索引文件 | 查询 4.x 时不会加载或返回 5.x 源码 |
 | **LRU 缓存** | 最多缓存 4 个分片，自动淘汰 | 内存占用可控 |
 | **并行搜索** | 多分片并行搜索 | 全组件搜索仍保持高性能 |
 | **驼峰拆分** | "MessageBubble" → "message bubble" | 提高类名搜索准确率 |
@@ -310,67 +347,57 @@ b = 0.75  // 文档长度归一化参数
 ```
 索引结构:
 data/sources/
-├── manifest.json        (7 KB)     # 清单文件
+├── manifest.json                  # 版本/组件清单
+├── <platform>/<component>/        # 4.x 兼容存储，工具路径仍带 4.x/
+├── 5.x/<platform>/<component>/
 └── shards/
-    ├── EaseChatUIKit.json   (827 KB)
-    ├── EaseCallUIKit.json   (256 KB)
-    ├── EaseChatroomUIKit.json (320 KB)
-    └── EaseChatDemo.json    (172 KB)
+    ├── 4.x/<component>.json
+    └── 5.x/<component>.json
 ```
 
-#### P3: 平台分片索引（按平台）
+#### P3: 版本化正文分片索引
 
 | 优化项 | 实现 | 效果 |
 |--------|------|------|
-| **文档平台分片** | 按 `android/ios/web/rn/flutter/harmony` 拆分文档索引 | 启动内存节省 99% |
-| **配置平台分片** | 按平台拆分配置索引 | 启动内存节省 99.1% |
-| **LRU 平台缓存** | 最多缓存 4 个平台分片 | 支持 10+ 平台无压力 |
-| **智能平台检测** | 根据查询关键词自动识别目标平台 | 无需手动指定平台 |
-| **错误码共享** | 错误码独立分片，跨平台共享 | 避免重复存储 |
+| **正文分块** | 按 Markdown 章节和行数切分，保留标题层级、锚点和行号 | 可召回正文中的 API、参数和代码符号 |
+| **版本/平台分片** | 按 `<sdkVersion>/<platform>` 拆分 | 查询 4.x 时不会加载或返回 5.x 内容 |
+| **前置过滤** | 先选择版本和平台分片，再应用 layer/component 条件 | 避免先截断再过滤造成漏召回 |
+| **LRU 缓存** | 同进程所有会话共享，默认最多保留 16 个文档分片，支持 DOC_SHARD_CACHE_SIZE 配置 | 减少跨会话重复加载及多平台切换时的淘汰 |
+| **错误码隔离** | 错误码保存在对应版本/平台分片中 | 同码不同义不会互相覆盖 |
+| **安全读取** | `read_doc` 校验版本、平台和根目录，并支持行范围 | 防止跨语料或越界读取 |
 
-```
-索引结构:
+```text
 data/docs/
-├── manifest.json           (1.17 KB)   # 清单文件
+├── manifest.json
+├── index.json
+├── quality-report.json
+├── 4.x/
+│   └── <platform>/**/*.md
+├── 5.x/
+│   └── <platform>/**/*.md
 └── shards/
-    ├── ios.json            (32.66 KB)  # iOS 平台分片
-    ├── android.json        (46.05 KB)  # Android 平台分片
-    ├── web.json            (...)       # Web 平台分片
-    ├── rn.json             (...)       # RN 平台分片
-    ├── flutter.json        (...)       # Flutter 平台分片
-    ├── harmony.json        (...)       # Harmony 平台分片
-    └── error-codes.json    (45.99 KB)  # 共享错误码
-
-data/configs/
-├── manifest.json           (0.61 KB)   # 清单文件
-└── shards/
-    └── ios.json            (66.11 KB)  # iOS 配置分片
+    ├── 4.x/
+    │   ├── android.json
+    │   ├── ios.json
+    │   └── ...
+    └── 5.x/
+        ├── android.json
+        └── ...
 ```
 
-**性能对比：**
+当前 4.x 构建产物包含 256 个指南、408 个 API 文档和 9,489 个正文块。Android 4.x 首次正文检索实测约 161 ms，分片缓存后的查询约 1 ms；性能会随硬件和语料规模变化。
 
-| 数据类型 | 原始大小 | Manifest 大小 | 启动内存节省 |
-|----------|----------|---------------|--------------|
-| 文档索引 | 120.92 KB | 1.17 KB | **99.0%** |
-| 配置索引 | 66.11 KB | 0.61 KB | **99.1%** |
-
-**使用方式：**
+`DocSearch` 已默认使用分片实现；`ShardedDocSearch` 仅作为兼容导出名称保留：
 
 ```typescript
-// 推荐使用分片版本
-import { ShardedDocSearch, ShardedConfigSearch } from './search/index.js';
+import { DocSearch } from './search/index.js';
 
-const docSearch = new ShardedDocSearch(4);  // 最多缓存4个平台
-const configSearch = new ShardedConfigSearch(4);
-
-// 自动检测平台
-const results = docSearch.searchApi('发送消息');
-
-// 指定平台
-const iosResults = docSearch.searchApi('消息', { platform: 'ios' });
-
-// 预加载常用平台
-docSearch.preload(['ios', 'android']);
+const docSearch = new DocSearch();
+const result = docSearch.searchApi('发送消息', {
+  sdkVersion: '4.x',
+  platform: 'android',
+  layer: 'sdk'
+});
 ```
 
 ### 性能基准测试
@@ -610,9 +637,11 @@ Claude: [调用 check_integration]
 ## 数据统计
 
 ### 文档索引
-- API 模块: 49 个
-- API 总数: 56 个
-- 错误码: 99+ 个
+- SDK 文档版本: 4.x（5.x 目录已预留，导入正式文档后自动加入 manifest）
+- 指南: 256 个
+- API 文档: 408 个
+- 正文分块: 9,489 个
+- 错误码记录: 272 条（按版本和平台分别统计）
 
 ### 源码索引
 - 组件数: 3 个
@@ -637,8 +666,8 @@ easeim-mcp-server/
 │   │
 │   ├── search/                     # 搜索引擎
 │   │   ├── index.ts                # 搜索模块导出
-│   │   ├── DocSearch.ts            # 文档搜索（全量加载，向后兼容）
-│   │   ├── ShardedDocSearch.ts     # 分片文档搜索（按平台，推荐）
+│   │   ├── DocSearch.ts            # 版本/平台分片正文搜索（默认实现）
+│   │   ├── ShardedDocSearch.ts     # DocSearch 的兼容导出名称
 │   │   ├── SourceSearch.ts         # 源码搜索（全量加载）
 │   │   ├── ShardedSourceSearch.ts  # 分片源码搜索（按组件，推荐）
 │   │   ├── ConfigSearch.ts         # 配置搜索（全量加载）
@@ -661,37 +690,42 @@ easeim-mcp-server/
 │   └── types/                      # 类型定义
 │
 ├── data/
-│   ├── docs/                       # 文档索引（按平台分片）
+│   ├── docs/                       # 文档索引（按版本和平台分片）
 │   │   ├── manifest.json           # 文档清单
-│   │   ├── index.json              # 完整索引（向后兼容）
-│   │   └── shards/                 # 平台分片
-│   │       ├── ios.json
-│   │       ├── android.json
-│   │       └── error-codes.json
-│   ├── configs/                    # 配置索引（按平台分片）
+│   │   ├── index.json              # 完整构建产物
+│   │   ├── quality-report.json     # 文档质量报告
+│   │   ├── 4.x/                    # 版本化 Markdown 原文
+│   │   └── shards/
+│   │       ├── 4.x/<platform>.json
+│   │       └── 5.x/<platform>.json
+│   ├── configs/                    # 配置索引（按版本和平台分片）
 │   │   ├── manifest.json           # 配置清单
 │   │   ├── index.json              # 完整索引（向后兼容）
 │   │   └── shards/
-│   │       └── ios.json
-│   └── sources/                    # 源码索引（按组件分片）
+│   │       └── 4.x/<platform>.json
+│   └── sources/                    # 源码索引（按版本和组件分片）
 │       ├── manifest.json
-│       └── shards/
+│       └── shards/<sdkVersion>/<component>.json
 │
 ├── scripts/                        # 索引生成脚本
 │   ├── generate-docs-index.ts      # 文档索引生成
 │   ├── generate-source-index.ts    # 源码索引生成
-│   ├── generate-shards.ts          # 源码分片生成（按组件）
-│   ├── generate-doc-shards.ts      # 文档分片生成（按平台）
-│   └── generate-config-shards.ts   # 配置分片生成（按平台）
+│   ├── generate-source-shards.ts   # 源码分片生成（按版本和组件）
+│   ├── generate-doc-shards.ts      # 文档分片生成（按版本和平台）
+│   └── generate-config-shards.ts   # 配置分片生成（按版本和平台）
 │
 ├── tests/                          # 测试文件
 │   ├── benchmark-sharded-search.ts
 │   ├── test-integration-guide.ts
 │   ├── test-spell-corrector.ts     # 拼写纠错测试
-│   └── test-search-suggester.ts    # 搜索建议测试
+│   ├── test-search-suggester.ts    # 搜索建议测试
+│   ├── test-versioned-doc-search.ts # 版本化文档检索测试
+│   └── test-versioned-source-search.ts # 版本化源码检索测试
 │
 └── docs/
-    └── TECHNICAL_OVERVIEW.md       # 技术文档
+    ├── TECHNICAL_OVERVIEW.md       # 技术文档
+    ├── VERSIONED_DOCS.md           # 4.x / 5.x 文档维护说明
+    └── VERSIONED_SOURCES.md        # 4.x / 5.x 源码维护说明
 ```
 
 ## 开发
@@ -699,51 +733,30 @@ easeim-mcp-server/
 ### 生成索引
 
 ```bash
-# 生成文档索引
+# 生成文档完整索引和版本/平台分片
 npm run generate-docs-index
+npm run generate-docs-shards
 
-# 生成源码索引
+# 生成版本化源码索引和分片
 npm run generate-source-index
+npm run generate-source-shards
 
-# 生成源码分片索引（按组件）
-npx tsx scripts/generate-shards.ts
-
-# 生成文档分片索引（按平台）
-npx tsx scripts/generate-doc-shards.ts
-
-# 生成配置分片索引（按平台）
-npx tsx scripts/generate-config-shards.ts
+# 生成配置分片索引（按版本和平台）
+npm run generate-config-shards
 
 # 生成所有索引
 npm run generate-all
 ```
 
-### 添加新平台
+### 添加新版本或平台文档
 
-当需要支持新平台（如 Flutter、Web、Unity）时：
+文档在上游 `easemob/easemob-doc` 维护。上游更新后，从本项目根目录执行同步：
 
-**1. 文档索引**
 ```bash
-# 1. 编辑 data/docs/index.json，添加新平台的 guides 和 apiModules
-#    确保每个条目的 platform 字段设为正确的平台标识
-
-# 2. 重新生成分片
-npx tsx scripts/generate-doc-shards.ts
+npm run --silent docs:daily
 ```
 
-**2. 配置索引**
-```bash
-# 1. 编辑 data/configs/index.json，添加新平台组件
-#    确保文件路径以平台名开头，如 "flutter/EaseChatUIKit/..."
-
-# 2. 如需支持新平台名，编辑 scripts/generate-config-shards.ts:
-#    if (['ios', 'android', 'flutter', 'web', 'unity'].includes(platform))
-
-# 3. 重新生成分片
-npx tsx scripts/generate-config-shards.ts
-```
-
-分片生成后，搜索引擎会自动识别新平台，无需修改代码。
+详细目录、错误码格式和 MCP 调用示例见 `docs/VERSIONED_DOCS.md`。分片生成后，搜索引擎会通过 manifest 自动识别新版本和平台。
 
 ### 运行测试
 
@@ -759,6 +772,9 @@ npx tsx tests/test-spell-corrector.ts
 
 # 搜索建议测试
 npx tsx tests/test-search-suggester.ts
+
+# 版本、平台、正文检索和安全读取测试
+npm run test-versioned-docs
 ```
 
 ### 构建

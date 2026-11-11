@@ -76,6 +76,7 @@ export class IntentRegistry {
   getIntentDescriptions(): Record<UserIntent, string> {
     const raw = this.load().intentDescriptions || {};
     const result: Record<UserIntent, string> = {
+      [UserIntent.MIGRATE_SDK]: raw.migrate_sdk || 'SDK 迁移升级',
       [UserIntent.IMPLEMENT_FEATURE]: raw.implement_feature || '实现功能',
       [UserIntent.CUSTOMIZE_UI]: raw.customize_ui || '定制 UI 样式',
       [UserIntent.CUSTOMIZE_MESSAGE]: raw.customize_message || '自定义消息类型',
@@ -115,6 +116,7 @@ export class IntentRegistry {
 
   private mapIntent(value: string): UserIntent {
     switch (value) {
+      case UserIntent.MIGRATE_SDK:
       case UserIntent.IMPLEMENT_FEATURE:
       case UserIntent.CUSTOMIZE_UI:
       case UserIntent.CUSTOMIZE_MESSAGE:

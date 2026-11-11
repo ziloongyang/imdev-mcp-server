@@ -15,6 +15,8 @@ const PROJECT_ROOT = path.resolve(__dirname, "../..");
 const RAW_SOURCES_DIR = path.join(PROJECT_ROOT, "raw-materials/sources");
 const OUTPUT_DIR = path.join(__dirname, "../data/configs");
 const OUTPUT_FILE = path.join(OUTPUT_DIR, "index.json");
+type SdkVersion = "4.x" | "5.x";
+const SDK_VERSIONS: SdkVersion[] = ["4.x", "5.x"];
 
 interface ConfigProperty {
   name: string;
@@ -37,6 +39,8 @@ interface ExtensionPoint {
 interface ComponentConfig {
   name: string;
   description: string;
+  sdkVersion: SdkVersion;
+  platform: string;
   configProperties: ConfigProperty[];
   extensionPoints: ExtensionPoint[];
 }
@@ -513,10 +517,12 @@ function findAndroidOverridableClasses(
 }
 
 function processComponent(
+  sourceRoot: string,
+  sdkVersion: SdkVersion,
   platform: string,
   component: string,
 ): ComponentConfig | null {
-  const componentDir = path.join(RAW_SOURCES_DIR, platform, component);
+  const componentDir = path.join(sourceRoot, platform, component);
   if (!fs.existsSync(componentDir)) return null;
 
   console.log(`📦 处理 ${platform}/${component}...`);
@@ -540,10 +546,10 @@ function processComponent(
         // iOS / Swift 处理逻辑
         if (entry.name === "Appearance.swift") {
           configProperties.push(
-            ...parseAppearanceFile(fullPath, RAW_SOURCES_DIR),
+            ...parseAppearanceFile(fullPath, sourceRoot),
           );
         } else if (entry.name.endsWith(".swift")) {
-          extensionPoints.push(...parseProtocolFile(fullPath, RAW_SOURCES_DIR));
+          extensionPoints.push(...parseProtocolFile(fullPath, sourceRoot));
         }
 
         // Android / Kotlin / Java 处理逻辑
@@ -551,7 +557,7 @@ function processComponent(
           // 匹配配置类：包含 Config 且为 .kt/.java
           if (entry.name.match(/Config\.(kt|java)$/)) {
             configProperties.push(
-              ...parseAndroidConfigFile(fullPath, RAW_SOURCES_DIR),
+              ...parseAndroidConfigFile(fullPath, sourceRoot),
             );
           }
           // 匹配资源文件：XML 且在 values 目录下
@@ -560,7 +566,7 @@ function processComponent(
             fullPath.includes("/res/values")
           ) {
             configProperties.push(
-              ...parseAndroidResources(fullPath, RAW_SOURCES_DIR),
+              ...parseAndroidResources(fullPath, sourceRoot),
             );
           }
         }
@@ -573,7 +579,7 @@ function processComponent(
           (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx"))
         ) {
           configProperties.push(
-            ...parseWebConfigFile(fullPath, RAW_SOURCES_DIR, allowedProps),
+            ...parseWebConfigFile(fullPath, sourceRoot, allowedProps),
           );
         }
       }
@@ -584,39 +590,82 @@ function processComponent(
 
   if (platform === "ios") {
     extensionPoints.push(
-      ...findOverridableClasses(componentDir, RAW_SOURCES_DIR),
+      ...findOverridableClasses(componentDir, sourceRoot),
     );
   } else if (platform === "android") {
     extensionPoints.push(
-      ...findAndroidOverridableClasses(componentDir, RAW_SOURCES_DIR),
+      ...findAndroidOverridableClasses(componentDir, sourceRoot),
     );
   }
 
   return {
     name: component,
-    description: `${platform} 平台的 ${component} 组件`,
-    configProperties,
-    extensionPoints,
+    description: `${sdkVersion}/${platform} 平台的 ${component} 组件`,
+    sdkVersion,
+    platform,
+    configProperties: configProperties.map(item => ({
+      ...item,
+      file: path.join(sdkVersion, item.file).split(path.sep).join('/'),
+    })),
+    extensionPoints: extensionPoints.map(item => ({
+      ...item,
+      file: path.join(sdkVersion, item.file).split(path.sep).join('/'),
+    })),
   };
 }
 
 function main() {
   console.log("🚀 开始生成配置索引 (支持平台子目录).\n");
   const componentsConfig: Record<string, ComponentConfig> = {};
+  const indexedSdkVersions = new Set<SdkVersion>();
 
   if (!fs.existsSync(RAW_SOURCES_DIR)) return;
-  const platforms = fs
-    .readdirSync(RAW_SOURCES_DIR)
-    .filter((d) => fs.statSync(path.join(RAW_SOURCES_DIR, d)).isDirectory());
 
-  for (const platform of platforms) {
-    const platformPath = path.join(RAW_SOURCES_DIR, platform);
-    const components = fs
-      .readdirSync(platformPath)
-      .filter((d) => fs.statSync(path.join(platformPath, d)).isDirectory());
-    for (const component of components) {
-      const config = processComponent(platform, component);
-      if (config) componentsConfig[`${platform}/${component}`] = config;
+  const explicitRoots = new Map<SdkVersion, string>();
+  for (const sdkVersion of SDK_VERSIONS) {
+    const versionRoot = path.join(RAW_SOURCES_DIR, sdkVersion);
+    if (fs.existsSync(versionRoot) && fs.statSync(versionRoot).isDirectory()) {
+      explicitRoots.set(sdkVersion, versionRoot);
+    }
+  }
+  const layouts: Array<{ sdkVersion: SdkVersion; sourceRoot: string; legacy: boolean }> = [];
+  if (explicitRoots.has("4.x")) layouts.push({ sdkVersion: "4.x", sourceRoot: explicitRoots.get("4.x")!, legacy: false });
+  layouts.push({ sdkVersion: "4.x", sourceRoot: RAW_SOURCES_DIR, legacy: true });
+  if (explicitRoots.has("5.x")) layouts.push({ sdkVersion: "5.x", sourceRoot: explicitRoots.get("5.x")!, legacy: false });
+
+  const normalizePlatform = (platform: string) => platform === "harmonyos" ? "harmony" : platform === "react-native" ? "rn" : platform;
+  const supportedPlatforms = new Set(["ios", "android", "web", "flutter", "unity", "rn", "react-native", "harmony", "harmonyos", "windows"]);
+
+  const indexedComponents = new Set<string>();
+  for (const { sdkVersion, sourceRoot, legacy } of layouts) {
+    const platforms = fs.readdirSync(sourceRoot).filter(directory => {
+      const fullPath = path.join(sourceRoot, directory);
+      return fs.statSync(fullPath).isDirectory()
+        && supportedPlatforms.has(directory.toLowerCase())
+        && (!legacy || !SDK_VERSIONS.includes(directory as SdkVersion));
+    });
+    if (platforms.length > 0) indexedSdkVersions.add(sdkVersion);
+
+    for (const platformDir of platforms) {
+      const platform = normalizePlatform(platformDir.toLowerCase());
+      const platformPath = path.join(sourceRoot, platformDir);
+      const components = fs
+        .readdirSync(platformPath)
+        .filter((d) => fs.statSync(path.join(platformPath, d)).isDirectory());
+      for (const component of components) {
+        const componentKey = `${sdkVersion}/${platform}/${component}`;
+        if (indexedComponents.has(componentKey)) continue;
+        indexedComponents.add(componentKey);
+        const config = processComponent(sourceRoot, sdkVersion, platformDir, component);
+        if (config) {
+          config.platform = platform;
+          const rawPrefix = `${sdkVersion}/${platformDir}/`;
+          const indexedPrefix = `${sdkVersion}/${platform}/`;
+          config.configProperties = config.configProperties.map(item => ({ ...item, file: item.file.replace(rawPrefix, indexedPrefix) }));
+          config.extensionPoints = config.extensionPoints.map(item => ({ ...item, file: item.file.replace(rawPrefix, indexedPrefix) }));
+          componentsConfig[`${sdkVersion}/${platform}/${component}`] = config;
+        }
+      }
     }
   }
 
@@ -625,8 +674,9 @@ function main() {
     OUTPUT_FILE,
     JSON.stringify(
       {
-        version: "2.0.0",
+        version: "3.0.0",
         lastUpdated: new Date().toISOString(),
+        sdkVersions: Array.from(indexedSdkVersions),
         components: componentsConfig,
       },
       null,

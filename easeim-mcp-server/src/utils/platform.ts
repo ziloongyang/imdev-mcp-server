@@ -8,11 +8,16 @@ const PLATFORM_ALIAS_CONFIG = {
   ios: ['ios'],
   android: ['android'],
   web: ['web'],
+  applet: ['applet', 'mini-program'],
   flutter: ['flutter'],
   unity: ['unity'],
   rn: ['rn', 'react-native', 'reactnative'],
   harmony: ['harmony', 'harmonyos', 'ohos'],
   windows: ['windows'],
+  uniapp: ['uniapp', 'uni-app'],
+  electron: ['electron'],
+  linux: ['linux'],
+  'server-side': ['server-side', 'rest'],
 } as const;
 
 export type CanonicalPlatform = keyof typeof PLATFORM_ALIAS_CONFIG;

@@ -1,82 +1,105 @@
 {
-  "version": "2.0.0",
-  "lastUpdated": "2026-03-24T06:24:51.315Z",
+  "version": "3.0.0",
+  "lastUpdated": "2026-09-04T09:54:43.733Z",
   "description": "配置索引清单 - 支持按平台分片加载",
   "platforms": [
     "android",
     "flutter",
+    "harmony",
     "ios",
     "rn",
     "web"
   ],
+  "sdkVersions": [
+    "4.x"
+  ],
   "shards": {
-    "android": {
-      "path": "shards/android.json",
-      "platform": "android",
-      "componentCount": 4,
-      "configPropertyCount": 1192,
-      "extensionPointCount": 311,
-      "sizeBytes": 458157,
-      "components": [
-        "EaseCallUIKit",
-        "EaseChatDemo",
-        "EaseChatUIKit",
-        "EaseChatroomUIKit"
-      ]
-    },
-    "flutter": {
-      "path": "shards/flutter.json",
-      "platform": "flutter",
-      "componentCount": 2,
-      "configPropertyCount": 0,
-      "extensionPointCount": 0,
-      "sizeBytes": 579,
-      "components": [
-        "EaseChatDemo",
-        "EaseChatUIKit"
-      ]
-    },
-    "ios": {
-      "path": "shards/ios.json",
-      "platform": "ios",
-      "componentCount": 4,
-      "configPropertyCount": 40,
-      "extensionPointCount": 148,
-      "sizeBytes": 67822,
-      "components": [
-        "EaseChatUIKit",
-        "EaseCallUIKit",
-        "EaseChatDemo",
-        "EaseChatroomUIKit"
-      ]
-    },
-    "rn": {
-      "path": "shards/rn.json",
-      "platform": "rn",
-      "componentCount": 4,
-      "configPropertyCount": 4296,
-      "extensionPointCount": 0,
-      "sizeBytes": 1008403,
-      "components": [
-        "EaseCallUIKit",
-        "EaseChat",
-        "EaseChatUIKit",
-        "EaseChatroomUIKit"
-      ]
-    },
-    "web": {
-      "path": "shards/web.json",
-      "platform": "web",
-      "componentCount": 4,
-      "configPropertyCount": 1782,
-      "extensionPointCount": 0,
-      "sizeBytes": 410927,
-      "components": [
-        "EaseCallUIKit",
-        "EaseChatUIKit",
-        "EaseChatroomUIKit",
-        "_shared"
-      ]
+    "4.x": {
+      "android": {
+        "path": "shards/4.x/android.json",
+        "sdkVersion": "4.x",
+        "platform": "android",
+        "componentCount": 4,
+        "configPropertyCount": 1192,
+        "extensionPointCount": 311,
+        "sizeBytes": 464432,
+        "components": [
+          "EaseCallUIKit",
+          "EaseChatDemo",
+          "EaseChatUIKit",
+          "EaseChatroomUIKit"
+        ]
+      },
+      "flutter": {
+        "path": "shards/4.x/flutter.json",
+        "sdkVersion": "4.x",
+        "platform": "flutter",
+        "componentCount": 2,
+        "configPropertyCount": 0,
+        "extensionPointCount": 0,
+        "sizeBytes": 722,
+        "components": [
+          "EaseChatDemo",
+          "EaseChatUIKit"
+        ]
+      },
+      "harmony": {
+        "path": "shards/4.x/harmony.json",
+        "sdkVersion": "4.x",
+        "platform": "harmony",
+        "componentCount": 1,
+        "configPropertyCount": 0,
+        "extensionPointCount": 0,
+        "sizeBytes": 485,
+        "components": [
+          "EaseChatUIKit"
+        ]
+      },
+      "ios": {
+        "path": "shards/4.x/ios.json",
+        "sdkVersion": "4.x",
+        "platform": "ios",
+        "componentCount": 4,
+        "configPropertyCount": 40,
+        "extensionPointCount": 148,
+        "sizeBytes": 68821,
+        "components": [
+          "EaseCallUIKit",
+          "EaseChatDemo",
+          "EaseChatUIKit",
+          "EaseChatroomUIKit"
+        ]
+      },
+      "rn": {
+        "path": "shards/4.x/rn.json",
+        "sdkVersion": "4.x",
+        "platform": "rn",
+        "componentCount": 4,
+        "configPropertyCount": 4296,
+        "extensionPointCount": 0,
+        "sizeBytes": 1025830,
+        "components": [
+          "EaseCallUIKit",
+          "EaseChat",
+          "EaseChatUIKit",
+          "EaseChatroomUIKit"
+        ]
+      },
+      "web": {
+        "path": "shards/4.x/web.json",
+        "sdkVersion": "4.x",
+        "platform": "web",
+        "componentCount": 4,
+        "configPropertyCount": 1782,
+        "extensionPointCount": 0,
+        "sizeBytes": 418302,
+        "components": [
+          "EaseCallUIKit",
+          "EaseChatUIKit",
+          "EaseChatroomUIKit",
+          "_shared"
+        ]
+      }
     }
   },
   "stats": {

@@ -6,7 +6,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import type { ConfigIndex, ComponentConfig, ConfigProperty, ExtensionPoint, UIKitComponent } from '../types/index.js';
+import type { ConfigIndex, ComponentConfig, ConfigProperty, ExtensionPoint, UIKitComponent, SdkVersion } from '../types/index.js';
 import { normalizePlatform } from '../utils/platform.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -86,7 +86,7 @@ export class ConfigSearch {
    * @param component 组件名称或 'all'
    * @param platform 平台名称（如 ios, android, web, flutter, rn, harmony）
    */
-  listConfigOptions(component: UIKitComponent | 'all', platform?: string): Record<string, ConfigProperty[]> {
+  listConfigOptions(component: UIKitComponent | 'all', sdkVersion: SdkVersion, platform?: string): Record<string, ConfigProperty[]> {
     const index = this.loadIndex();
     const result: Record<string, ConfigProperty[]> = {};
     const normalizedPlatform = platform ? normalizePlatform(platform) : undefined;
@@ -94,8 +94,9 @@ export class ConfigSearch {
     if (component === 'all') {
       // 返回所有组件的配置，按平台过滤
       for (const [compKey, compConfig] of Object.entries(index.components)) {
-        // compKey 格式: "platform/Component"
-        const keyPlatform = compKey.split('/')[0];
+        // compKey 格式: "sdkVersion/platform/Component"
+        const [keyVersion, keyPlatform] = compKey.split('/');
+        if (keyVersion !== sdkVersion) continue;
         const normalizedKeyPlatform = normalizePlatform(keyPlatform);
 
         // 如果指定了平台，只返回匹配的组件
@@ -110,7 +111,7 @@ export class ConfigSearch {
     } else {
       // 返回指定组件的配置
       // 构建查找键：如果指定了平台，使用 "platform/component" 格式
-      const lookupKey = normalizedPlatform ? `${normalizedPlatform}/${component}` : component;
+      const lookupKey = normalizedPlatform ? `${sdkVersion}/${normalizedPlatform}/${component}` : component;
       const compConfig = index.components[lookupKey];
 
       if (compConfig && compConfig.configProperties.length > 0) {
@@ -118,7 +119,7 @@ export class ConfigSearch {
       } else if (!normalizedPlatform) {
         // 未指定平台时，搜索所有平台的该组件
         for (const [compKey, config] of Object.entries(index.components)) {
-          if (compKey.endsWith(`/${component}`) && config.configProperties.length > 0) {
+          if (compKey.startsWith(`${sdkVersion}/`) && compKey.endsWith(`/${component}`) && config.configProperties.length > 0) {
             result[compKey] = config.configProperties;
           }
         }
@@ -137,7 +138,8 @@ export class ConfigSearch {
   getExtensionPoints(
     component: UIKitComponent | 'all',
     type: 'protocol' | 'class' | 'all' = 'all',
-    platform?: string
+    platform?: string,
+    sdkVersion: SdkVersion = '4.x'
   ): Record<string, ExtensionPoint[]> {
     const index = this.loadIndex();
     const result: Record<string, ExtensionPoint[]> = {};
@@ -149,12 +151,13 @@ export class ConfigSearch {
       // 按平台过滤所有组件
       components = Object.entries(index.components).filter(([compKey]) => {
         if (!normalizedPlatform) return true;
-        const keyPlatform = compKey.split('/')[0];
+        const [keyVersion, keyPlatform] = compKey.split('/');
+        if (keyVersion !== sdkVersion) return false;
         return normalizePlatform(keyPlatform) === normalizedPlatform;
       });
     } else {
       // 指定组件：使用 "platform/component" 格式查找
-      const lookupKey = normalizedPlatform ? `${normalizedPlatform}/${component}` : component;
+      const lookupKey = normalizedPlatform ? `${sdkVersion}/${normalizedPlatform}/${component}` : component;
       const compConfig = index.components[lookupKey];
 
       if (compConfig) {
@@ -162,7 +165,7 @@ export class ConfigSearch {
       } else if (!normalizedPlatform) {
         // 未指定平台时，搜索所有平台的该组件
         components = Object.entries(index.components).filter(([compKey]) =>
-          compKey.endsWith(`/${component}`)
+          compKey.startsWith(`${sdkVersion}/`) && compKey.endsWith(`/${component}`)
         );
       } else {
         components = [];
@@ -259,14 +262,14 @@ export class ConfigSearch {
    * @param component 组件名称或 'all'
    * @param platform 平台名称（如 ios, android, web, flutter, rn, harmony）
    */
-  getConfigUsage(propertyName: string, component: UIKitComponent | 'all' = 'all', platform?: string): ConfigImpact | null {
+  getConfigUsage(propertyName: string, component: UIKitComponent | 'all' = 'all', platform?: string, sdkVersion: SdkVersion = '4.x'): ConfigImpact | null {
     const analysis = this.loadImpactAnalysis();
     const normalizedPlatform = platform ? normalizePlatform(platform) : undefined;
 
     // 如果指定了组件
     if (component !== 'all') {
       // 构建查找键：使用 "platform/component" 格式
-      const lookupKey = normalizedPlatform ? `${normalizedPlatform}/${component}` : component;
+      const lookupKey = normalizedPlatform ? `${sdkVersion}/${normalizedPlatform}/${component}` : component;
       let componentImpacts = analysis.byComponent[lookupKey];
 
       if (componentImpacts) {
@@ -277,7 +280,7 @@ export class ConfigSearch {
       // 未指定平台时，搜索所有平台的该组件
       if (!normalizedPlatform) {
         for (const [compKey, impacts] of Object.entries(analysis.byComponent)) {
-          if (compKey.endsWith(`/${component}`)) {
+          if (compKey.startsWith(`${sdkVersion}/`) && compKey.endsWith(`/${component}`)) {
             const impact = impacts.find(i => i.property.name === propertyName);
             if (impact) {
               return impact;
@@ -291,9 +294,10 @@ export class ConfigSearch {
 
     // 搜索所有组件，按平台过滤
     for (const [compKey, impacts] of Object.entries(analysis.byComponent)) {
+      if (!compKey.startsWith(`${sdkVersion}/`)) continue;
       // 按平台过滤
       if (normalizedPlatform) {
-        const keyPlatform = compKey.split('/')[0];
+        const keyPlatform = compKey.split('/')[1];
         if (normalizePlatform(keyPlatform) !== normalizedPlatform) {
           continue;
         }

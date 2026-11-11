@@ -7,7 +7,10 @@
 /**
  * 支持的平台
  */
-export type Platform = 'ios' | 'android' | 'web' | 'flutter' | 'unity' | 'rn' | 'harmony' | 'windows' | 'all' | 'unknown';
+export type Platform = 'ios' | 'android' | 'web' | 'applet' | 'flutter' | 'unity' | 'rn' | 'harmony' | 'windows' | 'uniapp' | 'electron' | 'linux' | 'server-side' | 'all' | 'unknown';
+
+/** 支持检索的 SDK 文档主版本 */
+export type SdkVersion = '4.x' | '5.x';
 
 /**
  * 技术栈层级
@@ -36,11 +39,13 @@ export interface ApiModule {
   /** 文档文件路径（相对于 data/docs/） */
   docPath: string;
   /** 包含的 API 列表 */
-  apis: string[];
+  apis?: string[];
   /** 相关错误码 */
-  errorCodes: number[];
+  errorCodes?: number[];
   /** 所属平台 */
   platform: Platform;
+  /** 所属 SDK 文档版本 */
+  sdkVersion: SdkVersion;
   /** 所属层级 */
   layer: Layer;
   /** 如果是 UIKit，指定组件 */
@@ -87,14 +92,52 @@ export interface ErrorCode {
   solutions: string[];
   /** 所属平台 */
   platform: Platform;
+  /** 所属 SDK 文档版本 */
+  sdkVersion: SdkVersion;
+}
+
+export type Product = 'sdk' | 'chatuikit' | 'callkit' | 'chatroomuikit' | 'imkit' | 'general';
+
+export interface GuideDoc {
+  id: string;
+  title: string;
+  path: string;
+  platform: Platform;
+  sdkVersion: SdkVersion;
+  product: Product;
+  layer: Layer;
+  component?: UIKitComponent;
+  keywords: string[];
+  description: string;
+}
+
+export interface DocChunk {
+  id: string;
+  parentId: string;
+  docType: 'api' | 'guide';
+  title: string;
+  sectionTitle: string;
+  headings: string[];
+  content: string;
+  codeSymbols: string[];
+  keywords: string[];
+  docPath: string;
+  anchor?: string;
+  startLine: number;
+  endLine: number;
+  platform: Platform;
+  sdkVersion: SdkVersion;
+  product: Product;
+  layer: Layer;
+  component?: UIKitComponent;
 }
 
 /**
  * 文档索引结构
  */
 export interface DocsIndex {
-  /** 版本号 */
-  version: string;
+  /** 索引结构版本；不要与 SDK 文档版本混用 */
+  schemaVersion: string;
   /** SDK 名称 */
   sdkName: string;
   /** 最后更新时间 */
@@ -102,11 +145,13 @@ export interface DocsIndex {
   /** 支持的平台列表 */
   platforms: Platform[];
   /** API 模块列表 */
-  modules: ApiModule[];
-  /** API 快速索引 */
-  apiIndex: Record<string, ApiInfo>;
-  /** 错误码快速索引 */
-  errorCodeIndex: Record<string, ErrorCode>;
+  sdkVersions: SdkVersion[];
+  defaultSdkVersion: SdkVersion;
+  guides: GuideDoc[];
+  apiModules: ApiModule[];
+  chunks: DocChunk[];
+  /** 按 SDK 版本和平台隔离，防止相同错误码互相覆盖 */
+  errorCodeIndex: Record<SdkVersion, Partial<Record<Platform, Record<string, ErrorCode>>>>;
 }
 
 // ==================== 源码相关类型 ====================
@@ -137,6 +182,8 @@ export interface SourceFile {
   path: string;
   /** 所属平台 */
   platform: Platform;
+  /** 所属 SDK 主版本 */
+  sdkVersion: SdkVersion;
   /** 所属组件 */
   component: string;
   /** 包含的类/结构体 */
@@ -183,6 +230,8 @@ export interface CodeSymbol {
   doc?: string;
   /** 功能标签 */
   tags?: string[];
+  /** 所属 SDK 主版本 */
+  sdkVersion?: SdkVersion;
 }
 
 /**
@@ -195,6 +244,8 @@ export interface SourceIndex {
   lastUpdated: string;
   /** 支持的平台列表 */
   platforms: Platform[];
+  /** 可用 SDK 主版本 */
+  sdkVersions: SdkVersion[];
   /** 组件信息 */
   components: Record<string, ComponentInfo>;
   /** 源码文件列表 */
@@ -211,6 +262,8 @@ export interface SourceIndex {
 export interface SearchContext {
   /** 指定的平台 */
   platform?: Platform;
+  /** 指定 SDK 文档版本 */
+  sdkVersion?: SdkVersion;
   /** 指定的层级 */
   layer?: Layer;
   /** 指定的 UIKit 组件 */
@@ -253,10 +306,17 @@ export interface ApiSearchResult {
   score: number;
   /** 所属平台 */
   platform: Platform;
+  /** 所属 SDK 文档版本 */
+  sdkVersion: SdkVersion;
   /** 所属层级 */
   layer: Layer;
   /** 所属组件（UIKit） */
   component?: UIKitComponent;
+  /** 命中的文档章节 */
+  sectionTitle?: string;
+  anchor?: string;
+  startLine?: number;
+  endLine?: number;
 }
 
 /**
@@ -265,6 +325,8 @@ export interface ApiSearchResult {
 export interface SourceSearchResult {
   /** 文件路径 */
   path: string;
+  /** 所属 SDK 主版本 */
+  sdkVersion: SdkVersion;
   /** 所属组件 */
   component: string;
   /** 描述 */
@@ -329,6 +391,8 @@ export interface ExtensionPoint {
 export interface ComponentConfig {
   name: string;
   description: string;
+  sdkVersion?: SdkVersion;
+  platform?: Platform;
   configProperties: ConfigProperty[];
   extensionPoints: ExtensionPoint[];
 }
@@ -339,6 +403,7 @@ export interface ComponentConfig {
 export interface ConfigIndex {
   version: string;
   lastUpdated: string;
+  sdkVersions?: SdkVersion[];
   components: Record<string, ComponentConfig>;
 }
 

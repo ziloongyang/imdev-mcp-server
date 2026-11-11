@@ -5,11 +5,13 @@
 
 import { SimilarityMatcher, Vectorizable } from './SimilarityMatcher.js';
 import { IntentRegistry } from './IntentRegistry.js';
+import { isMigrationQuery } from '../utils/migration.js';
 
 /**
  * 用户意图类型
  */
 export enum UserIntent {
+  MIGRATE_SDK = 'migrate_sdk',                  // SDK 迁移升级（可跨平台）
   IMPLEMENT_FEATURE = 'implement_feature',      // 实现功能
   CUSTOMIZE_UI = 'customize_ui',                // 定制 UI
   CUSTOMIZE_MESSAGE = 'customize_message',      // 自定义消息类型
@@ -61,6 +63,12 @@ export class IntentClassifier {
    * 3. 语义匹配兜底
    */
   classify(query: string, platform?: string): IntentResult {
+    if (isMigrationQuery(query)) {
+      return {
+        intent: UserIntent.MIGRATE_SDK, confidence: 100,
+        entities: { errorCode: null, componentName: null, featureName: null, className: null, messageName: null, configProperty: null },
+      };
+    }
     if (!platform) {
       return {
         intent: UserIntent.UNKNOWN,

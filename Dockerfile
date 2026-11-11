@@ -3,6 +3,8 @@ WORKDIR /app/easeim-mcp-server
 COPY easeim-mcp-server/package*.json ./
 RUN npm ci --ignore-scripts
 COPY easeim-mcp-server/ ./
+RUN node -e 'if (require("./data/docs/manifest.json").upstreamOnly !== true) process.exit(1)' 2>/dev/null \
+    || (echo "Run npm run docs:daily from the repository root before building the image." >&2 && exit 1)
 RUN npm run build && npm prune --omit=dev --ignore-scripts
 
 FROM node:22-alpine AS runtime

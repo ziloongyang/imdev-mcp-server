@@ -19,13 +19,19 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import type { Platform, SdkVersion } from '../types/index.js';
+import { MigrationAssist } from './MigrationAssist.js';
+import { QueryScopeResolver, describeQueryScope, type QueryScope } from './QueryScopeResolver.js';
+import { DOCUMENT_CITATION_INSTRUCTIONS, formatOfficialDocLink } from '../utils/DocumentCitation.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const execFileAsync = promisify(execFile);
 
 export class SmartAssistService {
+  private readonly migrationAssist: MigrationAssist;
   private readonly platformCapabilityRegistry = new PlatformCapabilityRegistry();
+  private readonly scopeResolver = new QueryScopeResolver();
   private platformCoverageCache: {
     docsProductsByPlatform: Record<string, Set<string>>;
     sourceComponentsByPlatform: Record<string, Set<string>>;
@@ -42,10 +48,15 @@ export class SmartAssistService {
     private readonly configSearch: ConfigSearch,
     private readonly knowledgeGraph: KnowledgeGraph,
     private readonly sourceSearch: ShardedSourceSearch
-  ) {}
+  ) {
+    this.migrationAssist = new MigrationAssist(docSearch);
+  }
 
   async handle(args: any) {
-    const { query, session_id, platform } = args;
+    const { query, session_id, platform: providedPlatform, sdkVersion: providedSdkVersion } = args;
+    let platform = providedPlatform;
+    let sdkVersion = providedSdkVersion;
+    let queryScope: QueryScope | undefined;
 
     const startTime = Date.now();
     const requestId = SmartAssistLogger.newRequestId();
@@ -60,6 +71,16 @@ export class SmartAssistService {
     });
 
     const logAndReturn = (entry: Omit<Parameters<typeof SmartAssistLogger.log>[0], 'log_version' | 'timestamp' | 'request_id' | 'session_id' | 'raw_query' | 'timing_ms'>, result: any) => {
+      if (queryScope) {
+        entry = { ...entry, platform: { ...entry.platform, provided: providedPlatform ?? null, effective: queryScope.platform } };
+        const blocks = result.content || [];
+        const firstIsText = blocks[0]?.type === 'text';
+        result = {
+          ...result,
+          content: [{ type: 'text', text: describeQueryScope(queryScope) + '\n\n' + (firstIsText ? blocks[0].text : '') }, ...blocks.slice(firstIsText ? 1 : 0)],
+          structuredContent: { ...result.structuredContent, queryScope: { ...queryScope } },
+        };
+      }
       const inspection = inspectMcpResult(result);
 
       // 记录原有日志
@@ -121,6 +142,39 @@ export class SmartAssistService {
       throw new Error('query 参数必须是非空字符串');
     }
 
+    // Migration discovery does not need a platform; handle before generic clarification gates.
+    const migration = this.migrationAssist.handle(query, sessionId, platform);
+    if (migration) {
+      return logAndReturn({
+        platform: { provided: platform ?? null },
+        intent: { name: UserIntent.MIGRATE_SDK, confidence: 100 },
+        route: { name: 'sdk_migration', reason: migration.structuredContent.status },
+        response: { type: migration.structuredContent.status === 'needs_clarification' ? 'clarification' : 'answer' },
+      }, migration);
+    }
+
+    const resolution = this.scopeResolver.resolve(query, sessionId, platform, sdkVersion);
+    if (!resolution.scope) {
+      return logAndReturn({
+        platform: { provided: platform ?? null },
+        route: { name: 'conflicting_scope' },
+        response: { type: 'clarification' },
+      }, { content: [{ type: 'text', text: resolution.problem }] });
+    }
+    queryScope = resolution.scope;
+    platform = queryScope.platform;
+    sdkVersion = queryScope.sdkVersion;
+    if (!this.docSearch.hasDocumentScope(platform, sdkVersion)) {
+      return logAndReturn({
+        platform: { provided: providedPlatform ?? null, effective: platform },
+        route: { name: 'unavailable_scope' },
+        response: { type: 'answer' },
+      }, {
+        content: [{ type: 'text', text: `暂无 ${platform} / ${sdkVersion} 的本地文档。默认值仅补齐缺失条件，不会替换你指定的平台或版本。请补充对应资料或明确选择其他范围。` }],
+        structuredContent: { status: 'no_documents' },
+      });
+    }
+
     // === 步骤 1: 歧义分析 ===
     const ambiguityAnalysis = TraceLogger.trace(
       traceCtx,
@@ -174,27 +228,7 @@ export class SmartAssistService {
       () => detectMissingPlatform(query, platform)
     );
 
-    if (platformCheck.needsPlatform && platformCheck.isImplementationQuery) {
-      const missingPlatformResult = this.intentClassifier.classify(enhancedQuery);
-      return logAndReturn(
-        {
-          enhanced_query: enhancedQuery,
-          platform: { provided: platform ?? null, detected: platformCheck.detectedPlatform ?? null },
-          continuity: { is_continuation: continuity.isContinuation, type: continuity.type },
-          intent: {
-            name: missingPlatformResult.intent,
-            confidence: missingPlatformResult.confidence,
-            sub_intent: missingPlatformResult.subIntent
-          },
-          entities: toEntityLog(missingPlatformResult.entities),
-          route: { name: 'missing_platform', reason: platformCheck.featureName },
-          response: { type: 'clarification' }
-        },
-        this.responses.buildPlatformSelectionResponse(query, platformCheck.featureName, missingPlatformResult)
-      );
-    }
-
-    const effectivePlatform = platformCheck.detectedPlatform || platform;
+    const effectivePlatform = platform;
 
     // === 步骤 4: 意图分类 ===
     const intentResult = TraceLogger.trace(
@@ -206,6 +240,7 @@ export class SmartAssistService {
     const { intent, confidence, entities } = intentResult;
     const platformForAnswer = effectivePlatform || platformCheck.detectedPlatform || platform || 'ios';
     const normalizedPlatform = platformForAnswer === 'react-native' ? 'rn' : platformForAnswer;
+    const effectiveSdkVersion = sdkVersion as SdkVersion;
 
     const platformConstraint = this.buildKnownPlatformConstraintResponse(
       query,
@@ -242,7 +277,42 @@ export class SmartAssistService {
       );
     }
 
-    const templateMatch = this.matchTemplateIntent(enhancedQuery, normalizedPlatform);
+    // General SDK questions should retrieve evidence before loose template matching.
+    // Version 5 must never fall through to the unversioned (4.x) code templates.
+    const docIntents = new Set([UserIntent.IMPLEMENT_FEATURE, UserIntent.UNDERSTAND_API, UserIntent.INTEGRATE_SDK, UserIntent.UNKNOWN]);
+    if (docIntents.has(intent) || (effectiveSdkVersion !== '4.x' && intent !== UserIntent.FIX_ERROR)) {
+      this.context.recordSearch(query, intentResult, sessionId);
+      const isUiQuery = /uikit|callkit/i.test(query) || [UserIntent.CUSTOMIZE_UI, UserIntent.CONFIGURE_APPEARANCE, UserIntent.CUSTOMIZE_MESSAGE, UserIntent.ADD_MENU_ITEM].includes(intent);
+      const hits = this.docSearch.searchApi(enhancedQuery, {
+        platform: normalizedPlatform as Platform, sdkVersion: effectiveSdkVersion,
+        layer: isUiQuery ? 'uikit' : 'sdk',
+      }, 3).results;
+      const documents = hits.flatMap(hit => {
+        const raw = this.docSearch.readDoc(hit.docPath);
+        if (!raw) return [];
+        const lines = raw.split('\n');
+        const startLine = hit.startLine || 1;
+        const endLine = Math.min(lines.length, Math.max(hit.endLine || startLine, startLine + 59), startLine + 119);
+        return [{
+          title: hit.name, document_name: hit.moduleName, path: hit.docPath, platform: hit.platform, sdkVersion: hit.sdkVersion,
+          officialUrl: this.docSearch.getOfficialUrl(hit.docPath),
+          startLine, endLine, excerpt: lines.slice(startLine - 1, endLine).join('\n'),
+          readTool: { name: 'read_doc', arguments: { path: hit.docPath, platform: normalizedPlatform, sdkVersion: effectiveSdkVersion } },
+        }];
+      });
+      const text = documents.length
+        ? `# 相关文档与操作说明\n\n${DOCUMENT_CITATION_INSTRUCTIONS}\n\n以下为当前范围内的相关原文摘录，请结合章节上下文使用；完整步骤可使用结构化结果中的 readTool 继续读取。\n\n`
+          + documents.map(doc => `## ${doc.title}\n\ndocument_name：${doc.document_name}${formatOfficialDocLink(doc.officialUrl)}\n\n${doc.excerpt}`).join('\n\n')
+        : '当前平台和版本下未找到相关文档。请补充具体功能或关键词；不会自动换用其他平台、版本的资料。';
+      return logAndReturn({
+        platform: { provided: providedPlatform ?? null, effective: normalizedPlatform },
+        intent: { name: intent, confidence },
+        route: { name: 'scoped_doc_fallback' },
+        response: { type: 'answer' },
+      }, { content: [{ type: 'text', text }], structuredContent: { status: documents.length ? 'ok' : 'no_documents', documents } });
+    }
+
+    const templateMatch = intent === UserIntent.FIX_ERROR ? null : this.matchTemplateIntent(enhancedQuery, normalizedPlatform);
     if (templateMatch) {
       return logAndReturn(
         {
@@ -326,7 +396,7 @@ export class SmartAssistService {
     switch (intent) {
       case UserIntent.FIX_ERROR:
         if (entities.errorCode) {
-          resultText += await this.getErrorSolution(entities.errorCode, normalizedPlatform);
+          resultText += await this.getErrorSolution(entities.errorCode, normalizedPlatform, effectiveSdkVersion || '4.x');
         } else {
           resultText += `## 💡 建议\n\n`;
           resultText += `检测到您在询问错误相关问题，但未提取到具体错误码。\n\n`;
@@ -354,7 +424,8 @@ export class SmartAssistService {
           intentResult.subIntent,
           normalizedPlatform,
           entities.componentName,
-          query
+          query,
+          effectiveSdkVersion || '4.x'
         );
         break;
 
@@ -379,7 +450,7 @@ export class SmartAssistService {
         if (entities.featureName) {
           resultText += `您想实现的功能: **${entities.featureName}**\n\n`;
           resultText += `使用 \`search_api\` 工具搜索相关 API：\n`;
-          resultText += `\`\`\`\nsearch_api query="${entities.featureName}"\n\`\`\`\n\n`;
+          resultText += `\`\`\`\nsearch_api query="${entities.featureName}" platform="${normalizedPlatform}" sdkVersion="${effectiveSdkVersion || '4.x'}"\n\`\`\`\n\n`;
         }
         resultText += `或者使用 \`list_scenarios\` 查看所有支持的场景。\n`;
         break;
@@ -388,10 +459,10 @@ export class SmartAssistService {
         resultText += `## 💡 建议\n\n`;
         resultText += `我未能准确理解您的意图。您可以尝试：\n\n`;
         resultText += `1. **查看可用场景**: \`list_scenarios\`\n`;
-        resultText += `2. **搜索 API**: \`search_api query="关键词"\`\n`;
-        resultText += `3. **搜索源码**: \`search_source query="关键词"\`\n`;
-        resultText += `4. **查询错误码**: \`lookup_error code=508\`\n`;
-        resultText += `5. **获取指南**: \`get_guide topic="quickstart"\`\n\n`;
+        resultText += `2. **搜索 API**: \`search_api query="关键词" platform="${normalizedPlatform}" sdkVersion="${effectiveSdkVersion || '4.x'}"\`\n`;
+        resultText += `3. **搜索源码**: \`search_source query="关键词" platform="${normalizedPlatform}" sdkVersion="${effectiveSdkVersion || '4.x'}"\`\n`;
+        resultText += `4. **查询错误码**: \`lookup_error code=508 platform="${normalizedPlatform}" sdkVersion="${effectiveSdkVersion || '4.x'}"\`\n`;
+        resultText += `5. **获取指南**: \`get_guide topic="quickstart" platform="${normalizedPlatform}" sdkVersion="${effectiveSdkVersion || '4.x'}"\`\n\n`;
         resultText += `或者用更具体的语言描述您的需求：\n`;
         resultText += `- "我想自定义一个订单消息"\n`;
         resultText += `- "如何添加发送位置的菜单"\n`;
@@ -530,7 +601,10 @@ export class SmartAssistService {
 
     const projectRoot = path.join(__dirname, '../..');
     const docsIndexPath = path.join(projectRoot, 'data/docs/index.json');
-    if (fs.existsSync(docsIndexPath)) {
+    const coverage = this.docSearch.getProductCoverage();
+    if (coverage) {
+      for (const [platform, products] of Object.entries(coverage)) docsProductsByPlatform[platform] = new Set(products);
+    } else if (fs.existsSync(docsIndexPath)) {
       const docsIndex = JSON.parse(fs.readFileSync(docsIndexPath, 'utf-8')) as {
         apiModules?: Array<{ platform?: string; product?: string }>;
         guides?: Array<{ platform?: string; product?: string }>;
@@ -659,18 +733,21 @@ export class SmartAssistService {
     return intents.slice(0, 4);
   }
 
-  private async getErrorSolution(errorCode: number, platform?: string): Promise<string> {
-    const error = this.docSearch.lookupError(errorCode);
+  private async getErrorSolution(errorCode: number, platform: string, sdkVersion: SdkVersion): Promise<string> {
+    const error = this.docSearch.lookupError(errorCode, platform as Platform, sdkVersion);
+    const officialLink = formatOfficialDocLink(this.docSearch.getErrorOfficialUrl(platform as Platform, sdkVersion));
 
     if (!error) {
-      return `## ❌ 未找到错误码 ${errorCode}\n\n该错误码可能不在已记录的范围内。建议查看环信官方文档。\n`;
+      return `## ❌ 未找到错误码 ${errorCode}\n\n该错误码可能不在已记录的范围内。${officialLink}\n`;
     }
 
     return `## 🔧 错误码 ${errorCode} 解决方案
 
+**SDK 版本**: ${error.sdkVersion}
+**平台**: ${error.platform}
 **错误名称**: ${error.name}
 **所属模块**: ${error.module}
-**描述**: ${error.brief}
+**描述**: ${error.brief}${officialLink}
 
 ### 可能原因
 
@@ -853,7 +930,8 @@ EMClient.shared().chatManager?.send(message) { msg, error in
     subIntent?: string,
     platform?: string,
     componentName?: string | null,
-    rawQuery?: string
+    rawQuery?: string,
+    sdkVersion: SdkVersion = '4.x'
   ): Promise<string> {
     const normalizedPlatform = platform === 'react-native' ? 'rn' : platform;
     const moduleId = this.resolveModuleId(componentName);
@@ -883,7 +961,7 @@ EMClient.shared().chatManager?.send(message) { msg, error in
     const entryRouteSummary = appearanceQuickIndex ? '' : this.buildEntryRouteSummary(platformRoute);
 
     if (configProperty) {
-      const usage = this.configSearch.getConfigUsage(configProperty, 'all', normalizedPlatform);
+      const usage = this.configSearch.getConfigUsage(configProperty, 'all', normalizedPlatform, sdkVersion);
       if (usage) {
         resultText += `### 配置项: ${configProperty}\n\n`;
         resultText += `**类型**: \`${usage.property.type}\`\n`;
@@ -1044,7 +1122,8 @@ Appearance.chat.contentStyle = [.withReply, .withDateAndTime]
       moduleId,
       platform: normalizedPlatform,
       subIntent: resolvedSubIntent,
-      configProperty: normalizedConfigProperty
+      configProperty: normalizedConfigProperty,
+      sdkVersion
     });
     if (rgFallback) {
       resultText += rgFallback;
@@ -1059,14 +1138,15 @@ Appearance.chat.contentStyle = [.withReply, .withDateAndTime]
     platform?: string;
     subIntent?: string;
     configProperty?: string | null;
+    sdkVersion: SdkVersion;
   }): Promise<string> {
-    const { query, moduleId, platform, subIntent, configProperty } = options;
+    const { query, moduleId, platform, subIntent, configProperty, sdkVersion } = options;
     if (!query || !platform) return '';
     if (configProperty) return '';
     if (!this.shouldUseRgFallback(query)) return '';
     if (subIntent && subIntent !== 'appearance_quick_index') return '';
 
-    const { docRoots, sourceRoots, projectRoot, docBase, sourceBase } = this.getRgSearchRoots(moduleId, platform);
+    const { docRoots, sourceRoots, projectRoot, docBase, sourceBase } = this.getRgSearchRoots(moduleId, platform, sdkVersion);
     if (docRoots.length === 0 && sourceRoots.length === 0) return '';
 
     const docResult = await this.runRgSearch({
@@ -1130,7 +1210,7 @@ Appearance.chat.contentStyle = [.withReply, .withDateAndTime]
     return hasChinese || hasAscii;
   }
 
-  private getRgSearchRoots(moduleId: string, platform: string) {
+  private getRgSearchRoots(moduleId: string, platform: string, sdkVersion: SdkVersion) {
     const projectRoot = path.join(__dirname, '../..');
     const docBase = path.join(projectRoot, 'data/docs');
     const sourceBase = path.join(projectRoot, 'data/sources');
@@ -1159,13 +1239,22 @@ Appearance.chat.contentStyle = [.withReply, .withDateAndTime]
     const sourceRoots: string[] = [];
 
     // 添加文档路径（如果存在）
-    const docPath = path.join(docBase, platformDir, 'guides', guideFolder);
-    if (fs.existsSync(docPath)) {
-      docRoots.push(docPath);
+    const docPaths = [
+      path.join(docBase, sdkVersion, isCallKit ? 'calluikit' : 'chatuikit', platform),
+      path.join(docBase, sdkVersion, isCallKit ? 'callkit' : 'uikit', platform),
+      path.join(docBase, sdkVersion, platform, 'guides', guideFolder),
+    ];
+    for (const docPath of docPaths) {
+      if (fs.existsSync(docPath)) docRoots.push(docPath);
     }
 
     // 添加源码路径（如果存在）
-    const sourcePath = path.join(sourceBase, platformDir, sourceFolder);
+    let sourcePath = path.join(sourceBase, sdkVersion, platform, sourceFolder);
+    // 4.x 的源码正文暂时保留原有物理目录，公开索引路径仍使用 4.x 前缀。
+    // 这样升级索引时无需移动数千个已有文件，同时 rg 降级检索仍能命中。
+    if (sdkVersion === '4.x' && !fs.existsSync(sourcePath)) {
+      sourcePath = path.join(sourceBase, platformDir, sourceFolder);
+    }
     if (fs.existsSync(sourcePath)) {
       sourceRoots.push(sourcePath);
     }

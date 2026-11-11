@@ -7,7 +7,11 @@
     "easeim-mcp-server": "easeim-mcp-server/dist/index.js"
   },
   "scripts": {
-    "prepare": "npm --prefix \"easeim-mcp-server\" install --include=dev --ignore-scripts && npm --prefix \"easeim-mcp-server\" run build"
+    "sync:docs": "npm --prefix easeim-mcp-server run sync:docs --",
+    "docs:daily": "bash scripts/daily-docs-release.sh",
+    "prepare": "npm --prefix \"easeim-mcp-server\" install --include=dev --ignore-scripts && npm --prefix \"easeim-mcp-server\" run build",
+    "release:package": "bash scripts/package-release.sh",
+    "test:deploy": "bash deploy/tests/test-deploy-upgrade.sh"
   },
   "engines": {
     "node": ">=18.0.0"

@@ -12,9 +12,16 @@
     "start": "node dist/index.js",
     "start:http": "MCP_TRANSPORT=http node dist/index.js",
     "watch": "tsc --watch",
+    "sync:docs": "node --import tsx scripts/sync-upstream-docs.ts",
     "prepare": "npm run build",
     "generate-docs-index": "tsx scripts/generate-docs-index.ts",
     "generate-docs-shards": "tsx scripts/generate-doc-shards.ts",
+    "test-versioned-docs": "tsx tests/test-versioned-doc-search.ts",
+    "test-general-docs": "tsx tests/test-general-doc-search.ts",
+    "test-shared-doc-cache": "tsx tests/test-shared-doc-cache.ts",
+    "test-migration-assist": "tsx tests/test-migration-assist.ts",
+    "test-assist-defaults": "tsx tests/test-assist-defaults.ts",
+    "test-versioned-sources": "tsx tests/test-versioned-source-search.ts",
     "generate-source-index": "tsx scripts/generate-source-index.ts",
     "generate-source-shards": "tsx scripts/generate-source-shards.ts",
     "generate-config-index": "tsx scripts/generate-config-index.ts",
@@ -27,8 +34,8 @@
     "generate-lexicon-shards": "tsx scripts/generate-lexicon-shards.ts",
     "replay-smart-assist-sessions": "tsx scripts/replay-smart-assist-sessions.ts",
     "analyze-query-friction": "tsx scripts/analyze-query-friction.ts",
-    "generate-all-platform-shards": "npm run generate-all && npm run generate-docs-shards && npm run generate-source-shards && npm run generate-config-shards",
-    "generate-all": "npm run generate-docs-index && npm run generate-source-index && npm run generate-config-index && npm run analyze-config-impact && npm run generate-template-shards && npm run generate-knowledge-shards && npm run generate-class-shards && npm run generate-integration-shards && npm run generate-lexicon-shards"
+    "generate-all-platform-shards": "npm run generate-all && npm run generate-source-shards && npm run generate-config-shards",
+    "generate-all": "npm run generate-docs-index && npm run generate-docs-shards && npm run generate-source-index && npm run generate-config-index && npm run analyze-config-impact && npm run generate-template-shards && npm run generate-knowledge-shards && npm run generate-class-shards && npm run generate-integration-shards && npm run generate-lexicon-shards"
   },
   "keywords": [
     "easemob",

@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+printf '%s|docker %s\n' "$PWD" "$*" >> "$FAKE_DOCKER_LOG"
+
+if [[ "$1" == 'compose' && "${2:-}" == 'version' ]]; then
+  exit 0
+fi
+
+if [[ "$1" == 'ps' ]]; then
+  printf '%s\n' 'old-container'
+  exit 0
+fi
+
+if [[ "$1" == 'inspect' ]]; then
+  format="${3:-}"
+  container="${4:-}"
+  case "$format" in
+    *'.Config.Image'*)
+      if [[ "$container" == 'new-container' ]]; then
+        printf '%s\n' 'easeim-mcp-server:1.0.2'
+      else
+        printf '%s\n' "$FAKE_PREVIOUS_IMAGE"
+      fi
+      ;;
+    *'project.working_dir'*)
+      printf '%s\n' "$FAKE_OLD_RELEASE"
+      ;;
+    *'.State.Running'*)
+      printf '%s\n' 'true'
+      ;;
+    *'.Mounts'*)
+      printf '%s\n' "$FAKE_SHARED_LOG_DIR"
+      ;;
+    *'.State.Health'*)
+      if [[ "$container" == 'new-container' && "$FAKE_NEW_HEALTH" == 'fail' ]]; then
+        printf '%s\n' 'unhealthy'
+      else
+        printf '%s\n' 'healthy'
+      fi
+      ;;
+  esac
+  exit 0
+fi
+
+if [[ "$1" == 'compose' ]]; then
+  case " $* " in
+    *' ps '*)
+      if [[ "$PWD" == "$FAKE_OLD_RELEASE" ]]; then
+        printf '%s\n' 'old-container'
+      else
+        printf '%s\n' 'new-container'
+      fi
+      ;;
+    *' up '*)
+      if [[ "$PWD" == "$FAKE_OLD_RELEASE" ]]; then
+        if [[ -n "${IMAGE_VERSION:-}" ]]; then
+          echo 'New release image variables leaked into rollback.' >&2
+          exit 1
+        fi
+        printf '%s\n' 'rollback' >> "$FAKE_DOCKER_LOG"
+      fi
+      ;;
+  esac
+  exit 0
+fi
+
+if [[ "$1" == 'build' || "$1" == 'run' ]]; then
+  exit 0
+fi
+
+echo "Unexpected fake docker invocation: $*" >&2
+exit 1

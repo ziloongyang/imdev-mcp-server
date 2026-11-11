@@ -29,6 +29,7 @@ interface SourceFile {
   keywords?: string[];
   description?: string;
   tags?: string[];
+  sdkVersion: string;
 }
 
 interface CodeSymbol {
@@ -39,12 +40,14 @@ interface CodeSymbol {
   signature: string;
   description?: string;
   tags?: string[];
+  sdkVersion?: string;
 }
 
 interface SourceIndex {
   version: string;
   lastUpdated: string;
   platforms: string[];
+  sdkVersions: string[];
   files: SourceFile[];
   symbols: CodeSymbol[];
   components?: Record<string, any>;
@@ -54,13 +57,16 @@ interface ShardManifest {
   version: string;
   lastUpdated: string;
   platforms: string[];
+  sdkVersions: string[];
   shards: {
-    [component: string]: {
+    [sdkVersion: string]: {
+      [component: string]: {
       path: string;
       fileCount: number;
       symbolCount: number;
       sizeBytes: number;
       classes: string[];
+      };
     };
   };
   totalFiles: number;
@@ -69,6 +75,7 @@ interface ShardManifest {
 
 interface ComponentShard {
   component: string;
+  sdkVersion: string;
   version: string;
   lastUpdated: string;
   platform: string;
@@ -101,23 +108,23 @@ function generateShards() {
   console.log(`   文件数: ${rawIndex.files.length}`);
   console.log(`   符号数: ${rawIndex.symbols.length}`);
 
-  // 2. 按组件分组
-  console.log('\n[2/4] 按组件分组...');
+  // 2. 按版本和组件分组
+  console.log('\n[2/4] 按版本和组件分组...');
   const componentGroups = new Map<string, { files: SourceFile[]; symbols: CodeSymbol[] }>();
 
   // 分组文件
   for (const file of rawIndex.files) {
-    const component = file.component;
-    if (!componentGroups.has(component)) {
-      componentGroups.set(component, { files: [], symbols: [] });
+    const key = `${file.sdkVersion}\u0000${file.component}`;
+    if (!componentGroups.has(key)) {
+      componentGroups.set(key, { files: [], symbols: [] });
     }
-    componentGroups.get(component)!.files.push(file);
+    componentGroups.get(key)!.files.push(file);
   }
 
   // 分组符号（根据文件路径关联到组件）
   const fileToComponent = new Map<string, string>();
   for (const file of rawIndex.files) {
-    fileToComponent.set(file.path, file.component);
+    fileToComponent.set(file.path, `${file.sdkVersion}\u0000${file.component}`);
   }
 
   for (const symbol of rawIndex.symbols) {
@@ -128,28 +135,29 @@ function generateShards() {
   }
 
   // 打印分组统计
-  for (const [component, data] of componentGroups) {
-    console.log(`   ${component}: ${data.files.length} 文件, ${data.symbols.length} 符号`);
+  for (const [key, data] of componentGroups) {
+    const [sdkVersion, component] = key.split('\u0000');
+    console.log(`   ${sdkVersion}/${component}: ${data.files.length} 文件, ${data.symbols.length} 符号`);
   }
 
   // 3. 生成分片文件
   console.log('\n[3/4] 生成分片文件...');
 
-  // 确保 shards 目录存在
-  if (!fs.existsSync(shardsDir)) {
-    fs.mkdirSync(shardsDir, { recursive: true });
-  }
+  fs.rmSync(shardsDir, { recursive: true, force: true });
+  fs.mkdirSync(shardsDir, { recursive: true });
 
   const manifest: ShardManifest = {
     version: rawIndex.version,
     lastUpdated: new Date().toISOString(),
     platforms: rawIndex.platforms,
+    sdkVersions: rawIndex.sdkVersions,
     shards: {},
     totalFiles: rawIndex.files.length,
     totalSymbols: rawIndex.symbols.length,
   };
 
-  for (const [component, data] of componentGroups) {
+  for (const [key, data] of componentGroups) {
+    const [sdkVersion, component] = key.split('\u0000');
     // 收集所有类名
     const allClasses = new Set<string>();
     for (const file of data.files) {
@@ -172,6 +180,7 @@ function generateShards() {
     // 构建分片
     const shard: ComponentShard = {
       component,
+      sdkVersion,
       version: rawIndex.version,
       lastUpdated: new Date().toISOString(),
       platform: data.files[0]?.platform || 'ios',
@@ -186,16 +195,19 @@ function generateShards() {
     };
 
     // 写入分片文件
-    const shardPath = path.join(shardsDir, `${component}.json`);
+    const versionShardDir = path.join(shardsDir, sdkVersion);
+    fs.mkdirSync(versionShardDir, { recursive: true });
+    const shardPath = path.join(versionShardDir, `${component}.json`);
     const shardContent = JSON.stringify(shard, null, 2);
     fs.writeFileSync(shardPath, shardContent);
 
     const sizeBytes = Buffer.byteLength(shardContent, 'utf-8');
-    console.log(`   ✓ ${component}.json (${(sizeBytes / 1024).toFixed(1)} KB)`);
+    console.log(`   ✓ ${sdkVersion}/${component}.json (${(sizeBytes / 1024).toFixed(1)} KB)`);
 
     // 更新清单
-    manifest.shards[component] = {
-      path: `shards/${component}.json`,
+    manifest.shards[sdkVersion] ||= {};
+    manifest.shards[sdkVersion][component] = {
+      path: `shards/${sdkVersion}/${component}.json`,
       fileCount: data.files.length,
       symbolCount: data.symbols.length,
       sizeBytes,

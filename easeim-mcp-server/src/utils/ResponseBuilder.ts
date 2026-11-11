@@ -310,6 +310,10 @@ export function detectMissingPlatform(query: string, providedPlatform?: string):
 
   // 检测是否已经在查询中提到平台
   const platformPatterns: Array<{ pattern: RegExp; platform: string }> = [
+    { pattern: /\b(uniapp|uni-app)\b/i, platform: 'uniapp' },
+    { pattern: /\b(electron)\b/i, platform: 'electron' },
+    { pattern: /\b(linux)\b/i, platform: 'linux' },
+    { pattern: /\b(server-side|rest(?:ful)?)\b|服务端接口/i, platform: 'server-side' },
     { pattern: /\b(ios|iphone|ipad|swift|objective-c|objc|xcode)\b/i, platform: 'ios' },
     { pattern: /\b(android|kotlin|java|安卓)\b/i, platform: 'android' },
     { pattern: /\b(web|javascript|typescript|js|ts|网页|h5|浏览器)\b/i, platform: 'web' },
@@ -377,6 +381,10 @@ export function detectMissingPlatform(query: string, providedPlatform?: string):
  * 支持的平台列表
  */
 export const SUPPORTED_PLATFORMS = [
+  { value: 'uniapp', label: 'uni-app', description: 'uni-app 文档' },
+  { value: 'electron', label: 'Electron', description: 'Electron 桌面端文档' },
+  { value: 'linux', label: 'Linux', description: 'Linux SDK 文档' },
+  { value: 'server-side', label: '服务端', description: 'REST API 文档' },
   { value: 'ios', label: 'iOS', description: 'iPhone/iPad (Swift/ObjC)' },
   { value: 'android', label: 'Android', description: 'Android (Kotlin/Java)' },
   { value: 'web', label: 'Web', description: '网页端 (JS/TS)' },

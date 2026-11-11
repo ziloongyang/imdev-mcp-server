@@ -52,6 +52,8 @@ interface ExtensionPoint {
 interface ComponentConfig {
   name: string;
   description: string;
+  sdkVersion?: string;
+  platform?: string;
   configProperties: ConfigProperty[];
   extensionPoints: ExtensionPoint[];
 }
@@ -59,11 +61,13 @@ interface ComponentConfig {
 interface ConfigIndex {
   version: string;
   lastUpdated: string;
+  sdkVersions: string[];
   components: Record<string, ComponentConfig>;
 }
 
 interface PlatformShard {
   version: string;
+  sdkVersion: string;
   platform: string;
   lastUpdated: string;
   components: Record<string, ComponentConfig>;
@@ -76,6 +80,7 @@ interface PlatformShard {
 
 interface ShardInfo {
   path: string;
+  sdkVersion: string;
   platform: string;
   componentCount: number;
   configPropertyCount: number;
@@ -89,7 +94,8 @@ interface Manifest {
   lastUpdated: string;
   description: string;
   platforms: string[];
-  shards: Record<string, ShardInfo>;
+  sdkVersions: string[];
+  shards: Record<string, Record<string, ShardInfo>>;
   stats: {
     totalComponents: number;
     totalConfigProperties: number;
@@ -191,77 +197,83 @@ function main() {
 
   const now = new Date().toISOString();
 
-  // 按平台分组组件
+  // 按版本和平台分组组件
   const platformComponents: Record<
     string,
-    Record<string, ComponentConfig>
+    Record<string, Record<string, ComponentConfig>>
   > = {};
 
   for (const [componentName, component] of Object.entries(index.components)) {
-    const platform = inferPlatformFromComponent(componentName, component);
+    const [sdkVersion, platform] = componentName.split('/');
 
-    if (!platformComponents[platform]) {
-      platformComponents[platform] = {};
-    }
+    platformComponents[sdkVersion] ||= {};
+    platformComponents[sdkVersion][platform] ||= {};
 
-    platformComponents[platform][component.name] = component;
+    platformComponents[sdkVersion][platform][component.name] = component;
   }
 
-  const platforms = Object.keys(platformComponents);
-  const shards: Record<string, ShardInfo> = {};
+  const platforms = [...new Set(Object.values(platformComponents).flatMap(version => Object.keys(version)))];
+  const shards: Record<string, Record<string, ShardInfo>> = {};
+  fs.rmSync(SHARDS_DIR, { recursive: true, force: true });
+  fs.mkdirSync(SHARDS_DIR, { recursive: true });
 
-  // 生成各平台分片
-  for (const platform of platforms) {
-    console.log(`🔧 处理平台: ${platform}`);
+  // 生成各版本/平台分片
+  for (const [sdkVersion, versionPlatforms] of Object.entries(platformComponents)) {
+    shards[sdkVersion] = {};
+    for (const [platform, components] of Object.entries(versionPlatforms)) {
+      console.log(`🔧 处理版本/平台: ${sdkVersion}/${platform}`);
 
-    const components = platformComponents[platform];
-    const componentNames = Object.keys(components);
+      const componentNames = Object.keys(components);
 
-    const platformConfigPropertyCount = Object.values(components).reduce(
+      const platformConfigPropertyCount = Object.values(components).reduce(
       (sum, c) => sum + c.configProperties.length,
       0,
     );
-    const platformExtensionPointCount = Object.values(components).reduce(
+      const platformExtensionPointCount = Object.values(components).reduce(
       (sum, c) => sum + c.extensionPoints.length,
       0,
     );
 
     // 创建平台分片
-    const platformShard: PlatformShard = {
-      version: index.version,
-      platform,
-      lastUpdated: now,
-      components,
-      stats: {
+      const platformShard: PlatformShard = {
+        version: index.version,
+        sdkVersion,
+        platform,
+        lastUpdated: now,
+        components,
+        stats: {
+          componentCount: componentNames.length,
+          configPropertyCount: platformConfigPropertyCount,
+          extensionPointCount: platformExtensionPointCount,
+        },
+      };
+
+    // 写入分片文件
+      const shardPath = `shards/${sdkVersion}/${platform}.json`;
+      const shardFullPath = path.join(DATA_DIR, shardPath);
+      fs.mkdirSync(path.dirname(shardFullPath), { recursive: true });
+      const shardContent = JSON.stringify(platformShard, null, 2);
+      fs.writeFileSync(shardFullPath, shardContent);
+
+      const sizeBytes = Buffer.byteLength(shardContent, "utf-8");
+
+      shards[sdkVersion][platform] = {
+        path: shardPath,
+        sdkVersion,
+        platform,
         componentCount: componentNames.length,
         configPropertyCount: platformConfigPropertyCount,
         extensionPointCount: platformExtensionPointCount,
-      },
-    };
+        sizeBytes,
+        components: componentNames,
+      };
 
-    // 写入分片文件
-    const shardPath = `shards/${platform}.json`;
-    const shardFullPath = path.join(DATA_DIR, shardPath);
-    const shardContent = JSON.stringify(platformShard, null, 2);
-    fs.writeFileSync(shardFullPath, shardContent);
-
-    const sizeBytes = Buffer.byteLength(shardContent, "utf-8");
-
-    shards[platform] = {
-      path: shardPath,
-      platform,
-      componentCount: componentNames.length,
-      configPropertyCount: platformConfigPropertyCount,
-      extensionPointCount: platformExtensionPointCount,
-      sizeBytes,
-      components: componentNames,
-    };
-
-    console.log(`   ✅ 生成分片: ${shardPath}`);
-    console.log(`      - 组件: ${componentNames.length}`);
-    console.log(`      - 配置属性: ${platformConfigPropertyCount}`);
-    console.log(`      - 扩展点: ${platformExtensionPointCount}`);
-    console.log(`      - 大小: ${(sizeBytes / 1024).toFixed(2)} KB`);
+      console.log(`   ✅ 生成分片: ${shardPath}`);
+      console.log(`      - 组件: ${componentNames.length}`);
+      console.log(`      - 配置属性: ${platformConfigPropertyCount}`);
+      console.log(`      - 扩展点: ${platformExtensionPointCount}`);
+      console.log(`      - 大小: ${(sizeBytes / 1024).toFixed(2)} KB`);
+    }
   }
 
   // 生成 manifest
@@ -272,6 +284,7 @@ function main() {
     lastUpdated: now,
     description: "配置索引清单 - 支持按平台分片加载",
     platforms,
+    sdkVersions: index.sdkVersions,
     shards,
     stats: {
       totalComponents: componentCount,
@@ -285,7 +298,7 @@ function main() {
 
   const manifestSizeBytes = Buffer.byteLength(manifestContent, "utf-8");
   const originalSizeBytes = Buffer.byteLength(indexContent, "utf-8");
-  const totalShardsSizeBytes = Object.values(shards).reduce(
+  const totalShardsSizeBytes = Object.values(shards).flatMap(version => Object.values(version)).reduce(
     (sum, s) => sum + s.sizeBytes,
     0,
   );

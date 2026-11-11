@@ -1,0 +1,24 @@
+name: easeim-mcp-server
+
+services:
+  easeim-mcp:
+    image: "${IMAGE_NAME:-easeim-mcp-server}:${IMAGE_VERSION:?IMAGE_VERSION is required}"
+    restart: unless-stopped
+    # 服务器上由本机 Nginx 反向代理。使用 host 网络避免 Docker
+    # iptables/NAT 规则丢失后出现“容器健康但宿主机端口拒绝连接”。
+    network_mode: host
+    environment:
+      HOST: 127.0.0.1
+      PORT: "${PORT:-3000}"
+      MCP_AUTH_TOKEN: "${MCP_AUTH_TOKEN:?Please set MCP_AUTH_TOKEN in .env}"
+      MCP_JSON_RESPONSE: "${MCP_JSON_RESPONSE:-false}"
+      DOC_SHARD_CACHE_SIZE: "${DOC_SHARD_CACHE_SIZE:-16}"
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
+      HTTP_BODY_LIMIT: "${HTTP_BODY_LIMIT:-2mb}"
+      EASEIM_TOOL_LOG_PATH: /app/logs/tool.log
+      EASEIM_SMART_ASSIST_LOG_PATH: /app/logs/smart_assist.log
+      EASEIM_TRACE_LOG_PATH: /app/logs/easeim_trace.log
+    volumes:
+      - "${EASEIM_LOG_DIR:-./logs}:/app/logs"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:$${PORT}/health >/dev/null || exit 1"]

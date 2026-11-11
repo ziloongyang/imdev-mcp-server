@@ -157,13 +157,25 @@ export async function startHttpServer() {
     }
   });
 
-  const httpServer = app.listen(port, host, () => {
-    console.error(`🚀 EaseIM MCP Streamable HTTP 服务已启动: http://${host}:${port}${path}`);
-    console.error(`❤️  健康检查: http://${host}:${port}/health`);
-    if (!bearerToken) {
-      console.error('⚠️  MCP_AUTH_TOKEN 未设置；公网部署前请配置 Bearer Token 或在反向代理层鉴权');
-    }
+  const httpServer = app.listen(port, host);
+  await new Promise<void>((resolve, reject) => {
+    const onListening = () => {
+      httpServer.off('error', onError);
+      resolve();
+    };
+    const onError = (error: Error) => {
+      httpServer.off('listening', onListening);
+      reject(error);
+    };
+    httpServer.once('listening', onListening);
+    httpServer.once('error', onError);
   });
+
+  console.error(`🚀 EaseIM MCP Streamable HTTP 服务已启动: http://${host}:${port}${path}`);
+  console.error(`❤️  健康检查: http://${host}:${port}/health`);
+  if (!bearerToken) {
+    console.error('⚠️  MCP_AUTH_TOKEN 未设置；公网部署前请配置 Bearer Token 或在反向代理层鉴权');
+  }
 
   const shutdown = async () => {
     httpServer.close();

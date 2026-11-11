@@ -1,0 +1,21 @@
+{
+  "version": "3.0.0",
+  "sdkVersion": "4.x",
+  "platform": "harmony",
+  "lastUpdated": "2026-09-04T09:54:43.733Z",
+  "components": {
+    "EaseChatUIKit": {
+      "name": "EaseChatUIKit",
+      "description": "4.x/harmonyos 平台的 EaseChatUIKit 组件",
+      "sdkVersion": "4.x",
+      "platform": "harmony",
+      "configProperties": [],
+      "extensionPoints": []
+    }
+  },
+  "stats": {
+    "componentCount": 1,
+    "configPropertyCount": 0,
+    "extensionPointCount": 0
+  }
+}

@@ -293,9 +293,14 @@ export class TraceLogger {
     const line = JSON.stringify(record);
 
     if (TraceLogger.logPath) {
-      TraceLogger.ensureDir();
-      fs.appendFileSync(TraceLogger.logPath, `${line}\n`);
-      return;
+      try {
+        TraceLogger.ensureDir();
+        fs.appendFileSync(TraceLogger.logPath, `${line}\n`);
+        return;
+      } catch (error) {
+        console.error(`TraceLogger 无法写入 ${TraceLogger.logPath}，改用 stderr:`, error);
+        TraceLogger.logPath = '';
+      }
     }
 
     console.error(line);

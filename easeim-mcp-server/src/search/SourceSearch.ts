@@ -196,6 +196,7 @@ export class SourceSearch {
       if (score > 0) {
         results.push({
           path: file.path,
+          sdkVersion: file.sdkVersion,
           component: file.component,
           description: `来自 ${file.component} 的源文件`,
           classes: file.classes,

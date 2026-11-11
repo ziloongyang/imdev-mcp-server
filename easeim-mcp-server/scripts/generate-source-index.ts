@@ -17,6 +17,8 @@ const OUTPUT_DIR = path.join(__dirname, '../data/sources');
 const OUTPUT_FILE = path.join(OUTPUT_DIR, 'index.json');
 
 type Platform = 'ios' | 'android' | 'web' | 'flutter' | 'unity' | 'rn' | 'harmony' | 'windows' | 'all' | 'unknown';
+type SdkVersion = '4.x' | '5.x';
+const SDK_VERSIONS: SdkVersion[] = ['4.x', '5.x'];
 
 interface CodeSymbol {
   name: string;
@@ -32,6 +34,7 @@ interface CodeSymbol {
   doc?: string;
   platform: Platform;
   component: string;
+  sdkVersion?: SdkVersion;
 }
 
 interface SourceFile {
@@ -40,12 +43,14 @@ interface SourceFile {
   component: string;
   classes: string[];
   lines: number;
+  sdkVersion: SdkVersion;
 }
 
 interface SourceIndex {
   version: string;
   lastUpdated: string;
   platforms: Platform[];
+  sdkVersions: SdkVersion[];
   files: SourceFile[];
   symbols: CodeSymbol[];
 }
@@ -380,10 +385,9 @@ function parseScriptLikeFile(
 /**
  * 基础解析逻辑 (目前侧重 iOS Swift，可扩展)
  */
-function parseFile(filePath: string, platform: Platform, component: string): { symbols: CodeSymbol[], classes: string[] } {
+function parseFile(filePath: string, relativePath: string, platform: Platform, component: string): { symbols: CodeSymbol[], classes: string[] } {
   const content = fs.readFileSync(filePath, 'utf-8');
   const lines = content.split('\n');
-  const relativePath = path.relative(RAW_SOURCES_DIR, filePath);
   const symbols: CodeSymbol[] = [];
   const classes: string[] = [];
   const ownerStack: Array<{ name: string; endLine: number }> = [];
@@ -395,7 +399,7 @@ function parseFile(filePath: string, platform: Platform, component: string): { s
     const methodRegex = /\bfunc\s+([a-zA-Z_]\w*)\s*\(/g;
     const initRegex = /\b(init)\s*\(/g;
     const propertyRegex = /\b(var|let)\s+([a-zA-Z_]\w*)\s*:/g;
-    
+
     lines.forEach((line, index) => {
       while (ownerStack.length > 0 && ownerStack[ownerStack.length - 1].endLine < index + 1) {
         ownerStack.pop();
@@ -572,60 +576,114 @@ function main() {
     return;
   }
 
-  const platformsDir = fs.readdirSync(RAW_SOURCES_DIR).filter(d => fs.statSync(path.join(RAW_SOURCES_DIR, d)).isDirectory());
-  
   const allFiles: SourceFile[] = [];
   const allSymbols: CodeSymbol[] = [];
+  const sourceFileByIndexedPath = new Map<string, string>();
+  const storagePathByIndexedPath = new Map<string, string>();
   const normalizedPlatforms = new Set<Platform>();
+  const indexedSdkVersions = new Set<SdkVersion>();
 
-  for (const platform of platformsDir) {
-    const platformPath = path.join(RAW_SOURCES_DIR, platform);
-    const normalizedPlatform = normalizePlatformName(platform);
-    normalizedPlatforms.add(normalizedPlatform);
-    console.log(`🌐 处理平台: ${platform}`);
+  const explicitVersionRoots = new Map<SdkVersion, string>();
+  for (const sdkVersion of SDK_VERSIONS) {
+    const versionRoot = path.join(RAW_SOURCES_DIR, sdkVersion);
+    if (fs.existsSync(versionRoot) && fs.statSync(versionRoot).isDirectory()) {
+      explicitVersionRoots.set(sdkVersion, versionRoot);
+    }
+  }
 
-    const components = fs.readdirSync(platformPath).filter(d => fs.statSync(path.join(platformPath, d)).isDirectory());
-    
-    for (const component of components) {
-      const componentPath = path.join(platformPath, component);
-      console.log(`  📦 组件: ${component}`);
+  const layouts: Array<{ sdkVersion: SdkVersion; sourceRoot: string; legacy: boolean }> = [];
+  if (explicitVersionRoots.has('4.x')) {
+    layouts.push({ sdkVersion: '4.x', sourceRoot: explicitVersionRoots.get('4.x')!, legacy: false });
+  }
+  // Backward compatibility: explicit 4.x components override matching legacy
+  // components, while the remaining legacy tree stays available during a
+  // gradual migration.
+  layouts.push({ sdkVersion: '4.x', sourceRoot: RAW_SOURCES_DIR, legacy: true });
+  if (explicitVersionRoots.has('5.x')) {
+    layouts.push({ sdkVersion: '5.x', sourceRoot: explicitVersionRoots.get('5.x')!, legacy: false });
+  }
 
-      const files = walk(componentPath).filter(f => /\.(swift|java|kt|ts|tsx|js|jsx|dart|ets)$/.test(f));
+  const indexedComponents = new Set<string>();
+  for (const { sdkVersion, sourceRoot, legacy } of layouts) {
+    const platformsDir = fs.readdirSync(sourceRoot).filter(d => {
+      const fullPath = path.join(sourceRoot, d);
+      if (!fs.statSync(fullPath).isDirectory()) return false;
+      if (legacy && SDK_VERSIONS.includes(d as SdkVersion)) return false;
+      return normalizePlatformName(d) !== 'unknown';
+    });
+    if (platformsDir.length === 0) continue;
+    indexedSdkVersions.add(sdkVersion);
+
+    for (const platform of platformsDir) {
+      const platformPath = path.join(sourceRoot, platform);
+      const normalizedPlatform = normalizePlatformName(platform);
+      normalizedPlatforms.add(normalizedPlatform);
+      console.log(`🌐 处理版本/平台: ${sdkVersion}/${platform}`);
+
+      const components = fs.readdirSync(platformPath).filter(d => fs.statSync(path.join(platformPath, d)).isDirectory());
+
+      for (const component of components) {
+        const componentKey = `${sdkVersion}/${normalizedPlatform}/${component}`;
+        if (indexedComponents.has(componentKey)) continue;
+        indexedComponents.add(componentKey);
+        const componentPath = path.join(platformPath, component);
+        console.log(`  📦 组件: ${component}`);
+
+        const files = walk(componentPath).filter(f => /\.(swift|java|kt|ts|tsx|js|jsx|dart|ets)$/.test(f));
       
-      for (const file of files) {
-        const { symbols, classes } = parseFile(file, normalizedPlatform, component);
-        const relativePath = path.relative(RAW_SOURCES_DIR, file);
-        const content = fs.readFileSync(file, 'utf-8');
+        for (const file of files) {
+          const relativeWithinPlatform = path.relative(platformPath, file);
+          const relativePath = path.join(sdkVersion, normalizedPlatform, relativeWithinPlatform).split(path.sep).join('/');
+          const { symbols, classes } = parseFile(file, relativePath, normalizedPlatform, component);
+          const content = fs.readFileSync(file, 'utf-8');
 
-        allFiles.push({
-          path: relativePath,
-          platform: normalizedPlatform,
-          component,
-          classes,
-          lines: content.split('\n').length
-        });
-        allSymbols.push(...symbols);
+          allFiles.push({
+            path: relativePath,
+            platform: normalizedPlatform,
+            component,
+            classes,
+            lines: content.split('\n').length,
+            sdkVersion
+          });
+          allSymbols.push(...symbols.map(symbol => ({ ...symbol, sdkVersion })));
+          sourceFileByIndexedPath.set(relativePath, file);
+          storagePathByIndexedPath.set(
+            relativePath,
+            sdkVersion === '4.x'
+              ? (legacy ? path.relative(RAW_SOURCES_DIR, file) : relativePath.slice('4.x/'.length))
+              : relativePath
+          );
+        }
       }
     }
   }
 
   // 1. 写入索引
   const index: SourceIndex = {
-    version: '2.2.0',
+    version: '3.0.0',
     lastUpdated: new Date().toISOString(),
     platforms: Array.from(normalizedPlatforms),
+    sdkVersions: Array.from(indexedSdkVersions),
     files: allFiles,
     symbols: allSymbols
   };
 
-  if (!fs.existsSync(OUTPUT_DIR)) fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+  // data/sources is fully generated. Remove stale files from versions or refs
+  // that are no longer present before writing the new snapshot.
+  fs.rmSync(OUTPUT_DIR, { recursive: true, force: true });
+  fs.mkdirSync(OUTPUT_DIR, { recursive: true });
   fs.writeFileSync(OUTPUT_FILE, JSON.stringify(index, null, 2));
 
   // 2. 同步源码文件到 data/sources (保持平台/组件结构)
   console.log('\n📄 同步源码文件...');
   for (const file of allFiles) {
-    const src = path.join(RAW_SOURCES_DIR, file.path);
-    const dest = path.join(OUTPUT_DIR, file.path);
+    const src = sourceFileByIndexedPath.get(file.path);
+    if (!src) throw new Error(`Missing raw source mapping for ${file.path}`);
+    // Keep the existing 4.x payload location to avoid turning thousands of
+    // unchanged source files into repository renames. Public/indexed paths are
+    // still versioned; only the on-disk compatibility storage omits "4.x/".
+    const storagePath = storagePathByIndexedPath.get(file.path) || file.path;
+    const dest = path.join(OUTPUT_DIR, storagePath);
     const destDir = path.dirname(dest);
     if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
     fs.copyFileSync(src, dest);

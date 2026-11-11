@@ -37,7 +37,8 @@ interface ConfigManifest {
   lastUpdated: string;
   description: string;
   platforms: string[];
-  shards: Record<string, ShardInfo>;
+  sdkVersions: string[];
+  shards: Record<string, Record<string, ShardInfo>>;
   stats: {
     totalComponents: number;
     totalConfigProperties: number;
@@ -47,6 +48,7 @@ interface ConfigManifest {
 
 interface PlatformShard {
   version: string;
+  sdkVersion: string;
   platform: string;
   lastUpdated: string;
   components: Record<string, ComponentConfig>;
@@ -175,14 +177,15 @@ export class ShardedConfigSearch {
   /**
    * 加载指定平台的分片
    */
-  private loadPlatformShard(platform: string): CachedShard {
-    const cached = this.shardCache.get(platform);
+  private loadPlatformShard(platform: string, sdkVersion: string = '4.x'): CachedShard {
+    const cacheKey = `${sdkVersion}/${platform}`;
+    const cached = this.shardCache.get(cacheKey);
     if (cached) {
       return cached;
     }
 
     const manifest = this.loadManifest();
-    const shardInfo = manifest.shards[platform];
+    const shardInfo = manifest.shards[sdkVersion]?.[platform];
     if (!shardInfo) {
       throw new Error(`Platform shard not found: ${platform}`);
     }
@@ -195,7 +198,7 @@ export class ShardedConfigSearch {
       lastAccess: Date.now(),
     };
 
-    this.shardCache.set(platform, cachedShard);
+    this.shardCache.set(cacheKey, cachedShard);
     return cachedShard;
   }
 
@@ -219,10 +222,10 @@ export class ShardedConfigSearch {
   /**
    * 查找包含指定组件的平台
    */
-  private findPlatformForComponent(component: string): string | null {
+  private findPlatformForComponent(component: string, sdkVersion: string = '4.x'): string | null {
     const manifest = this.loadManifest();
 
-    for (const [platform, shardInfo] of Object.entries(manifest.shards)) {
+    for (const [platform, shardInfo] of Object.entries(manifest.shards[sdkVersion] || {})) {
       if (shardInfo.components.includes(component)) {
         return platform;
       }
@@ -234,17 +237,17 @@ export class ShardedConfigSearch {
   /**
    * 获取所有可用平台
    */
-  getPlatforms(): string[] {
+  getPlatforms(sdkVersion: string = '4.x'): string[] {
     const manifest = this.loadManifest();
-    return manifest.platforms;
+    return Object.keys(manifest.shards[sdkVersion] || {});
   }
 
   /**
    * 获取平台统计信息
    */
-  getPlatformStats(platform: string): ShardInfo | null {
+  getPlatformStats(platform: string, sdkVersion: string = '4.x'): ShardInfo | null {
     const manifest = this.loadManifest();
-    return manifest.shards[platform] || null;
+    return manifest.shards[sdkVersion]?.[platform] || null;
   }
 
   /**
@@ -252,17 +255,18 @@ export class ShardedConfigSearch {
    */
   listConfigOptions(
     component: UIKitComponent | 'all',
-    platform?: string
+    platform?: string,
+    sdkVersion: string = '4.x'
   ): Record<string, ConfigProperty[]> {
     const result: Record<string, ConfigProperty[]> = {};
     const manifest = this.loadManifest();
 
     // 确定要搜索的平台
-    const targetPlatforms = platform ? [platform] : manifest.platforms;
+    const targetPlatforms = platform ? [platform] : Object.keys(manifest.shards[sdkVersion] || {});
 
     for (const plat of targetPlatforms) {
       try {
-        const cached = this.loadPlatformShard(plat);
+        const cached = this.loadPlatformShard(plat, sdkVersion);
 
         if (component === 'all') {
           for (const [compName, compConfig] of Object.entries(cached.shard.components)) {
@@ -294,15 +298,16 @@ export class ShardedConfigSearch {
   getExtensionPoints(
     component: UIKitComponent | 'all',
     type: 'protocol' | 'class' | 'all' = 'all',
-    platform?: string
+    platform?: string,
+    sdkVersion: string = '4.x'
   ): Record<string, ExtensionPoint[]> {
     const result: Record<string, ExtensionPoint[]> = {};
     const manifest = this.loadManifest();
-    const targetPlatforms = platform ? [platform] : manifest.platforms;
+    const targetPlatforms = platform ? [platform] : Object.keys(manifest.shards[sdkVersion] || {});
 
     for (const plat of targetPlatforms) {
       try {
-        const cached = this.loadPlatformShard(plat);
+        const cached = this.loadPlatformShard(plat, sdkVersion);
 
         const components: [string, ComponentConfig][] = component === 'all'
           ? Object.entries(cached.shard.components)
@@ -337,13 +342,13 @@ export class ShardedConfigSearch {
   /**
    * 获取组件信息
    */
-  getComponentInfo(component: UIKitComponent, platform?: string): ComponentConfig | null {
+  getComponentInfo(component: UIKitComponent, platform?: string, sdkVersion: string = '4.x'): ComponentConfig | null {
     const manifest = this.loadManifest();
 
     // 如果指定了平台，直接从该平台获取
     if (platform) {
       try {
-        const cached = this.loadPlatformShard(platform);
+        const cached = this.loadPlatformShard(platform, sdkVersion);
         return cached.shard.components[component] || null;
       } catch {
         return null;
@@ -351,9 +356,9 @@ export class ShardedConfigSearch {
     }
 
     // 否则搜索所有平台
-    for (const plat of manifest.platforms) {
+    for (const plat of Object.keys(manifest.shards[sdkVersion] || {})) {
       try {
-        const cached = this.loadPlatformShard(plat);
+        const cached = this.loadPlatformShard(plat, sdkVersion);
         const comp = cached.shard.components[component];
         if (comp) return comp;
       } catch {
@@ -367,14 +372,14 @@ export class ShardedConfigSearch {
   /**
    * 获取所有组件列表
    */
-  getAllComponents(platform?: string): ComponentConfig[] {
+  getAllComponents(platform?: string, sdkVersion: string = '4.x'): ComponentConfig[] {
     const manifest = this.loadManifest();
-    const targetPlatforms = platform ? [platform] : manifest.platforms;
+    const targetPlatforms = platform ? [platform] : Object.keys(manifest.shards[sdkVersion] || {});
     const components: ComponentConfig[] = [];
 
     for (const plat of targetPlatforms) {
       try {
-        const cached = this.loadPlatformShard(plat);
+        const cached = this.loadPlatformShard(plat, sdkVersion);
         components.push(...Object.values(cached.shard.components));
       } catch {
         continue;
@@ -387,15 +392,15 @@ export class ShardedConfigSearch {
   /**
    * 搜索配置项
    */
-  searchConfigProperty(query: string, platform?: string): Record<string, ConfigProperty[]> {
+  searchConfigProperty(query: string, platform?: string, sdkVersion: string = '4.x'): Record<string, ConfigProperty[]> {
     const result: Record<string, ConfigProperty[]> = {};
     const lowerQuery = query.toLowerCase();
     const manifest = this.loadManifest();
-    const targetPlatforms = platform ? [platform] : manifest.platforms;
+    const targetPlatforms = platform ? [platform] : Object.keys(manifest.shards[sdkVersion] || {});
 
     for (const plat of targetPlatforms) {
       try {
-        const cached = this.loadPlatformShard(plat);
+        const cached = this.loadPlatformShard(plat, sdkVersion);
 
         for (const [compName, compConfig] of Object.entries(cached.shard.components)) {
           const matched = compConfig.configProperties.filter(prop => {
@@ -425,15 +430,15 @@ export class ShardedConfigSearch {
   /**
    * 搜索扩展点
    */
-  searchExtensionPoint(query: string, platform?: string): Record<string, ExtensionPoint[]> {
+  searchExtensionPoint(query: string, platform?: string, sdkVersion: string = '4.x'): Record<string, ExtensionPoint[]> {
     const result: Record<string, ExtensionPoint[]> = {};
     const lowerQuery = query.toLowerCase();
     const manifest = this.loadManifest();
-    const targetPlatforms = platform ? [platform] : manifest.platforms;
+    const targetPlatforms = platform ? [platform] : Object.keys(manifest.shards[sdkVersion] || {});
 
     for (const plat of targetPlatforms) {
       try {
-        const cached = this.loadPlatformShard(plat);
+        const cached = this.loadPlatformShard(plat, sdkVersion);
 
         for (const [compName, compConfig] of Object.entries(cached.shard.components)) {
           const matched = compConfig.extensionPoints.filter(point => {
@@ -463,11 +468,13 @@ export class ShardedConfigSearch {
   /**
    * 获取配置项的使用情况
    */
-  getConfigUsage(propertyName: string, component: UIKitComponent | 'all' = 'all'): ConfigImpact | null {
+  getConfigUsage(propertyName: string, component: UIKitComponent | 'all' = 'all', platform?: string, sdkVersion: string = '4.x'): ConfigImpact | null {
     const analysis = this.loadImpactAnalysis();
 
     if (component !== 'all') {
-      const componentImpacts = analysis.byComponent[component];
+      const componentImpacts = platform
+        ? analysis.byComponent[`${sdkVersion}/${platform}/${component}`]
+        : Object.entries(analysis.byComponent).find(([key]) => key.startsWith(`${sdkVersion}/`) && key.endsWith(`/${component}`))?.[1];
       if (!componentImpacts) {
         return null;
       }
@@ -477,6 +484,8 @@ export class ShardedConfigSearch {
     }
 
     for (const [compName, impacts] of Object.entries(analysis.byComponent)) {
+      if (!compName.startsWith(`${sdkVersion}/`)) continue;
+      if (platform && compName.split('/')[1] !== platform) continue;
       const impact = impacts.find(i => i.property.name === propertyName);
       if (impact) {
         return impact;

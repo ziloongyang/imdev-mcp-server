@@ -1,0 +1,25 @@
+FROM node:22-alpine
+
+ARG APP_VERSION=unknown
+LABEL org.opencontainers.image.title="easeim-mcp-server" \
+      org.opencontainers.image.version="$APP_VERSION" \
+      com.easemob.release.managed="true"
+
+ENV NODE_ENV=production \
+    MCP_TRANSPORT=http \
+    HOST=0.0.0.0 \
+    PORT=3000 \
+    MCP_PATH=/mcp
+
+WORKDIR /app
+COPY --chown=node:node runtime/package*.json ./
+COPY --chown=node:node runtime/node_modules ./node_modules
+COPY --chown=node:node runtime/dist ./dist
+COPY --chown=node:node runtime/data ./data
+
+USER node
+EXPOSE 3000
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:3000/health >/dev/null || exit 1
+
+CMD ["node", "dist/index.js"]

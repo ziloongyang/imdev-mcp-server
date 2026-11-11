@@ -287,6 +287,7 @@ export class AmbiguityDetector {
    */
   private getPlatformDescription(platform: Platform): string {
     const descriptions: Record<Platform, string> = {
+      applet: '小程序',
       ios: 'iOS（Swift/Objective-C）',
       android: 'Android（Java/Kotlin）',
       web: 'Web（JavaScript/TypeScript）',
@@ -295,6 +296,10 @@ export class AmbiguityDetector {
       rn: 'React Native（JavaScript/TypeScript）',
       harmony: 'HarmonyOS（ArkTS）',
       windows: 'Windows（C++/C#）',
+      uniapp: 'uni-app',
+      electron: 'Electron',
+      linux: 'Linux',
+      'server-side': '服务端 REST API',
       all: '所有平台'
       ,
       unknown: '未知平台'

@@ -67,9 +67,14 @@ export class SmartAssistLogger {
     const line = JSON.stringify(entry);
 
     if (SmartAssistLogger.logPath) {
-      SmartAssistLogger.ensureDir();
-      fs.appendFileSync(SmartAssistLogger.logPath, `${line}\n`);
-      return;
+      try {
+        SmartAssistLogger.ensureDir();
+        fs.appendFileSync(SmartAssistLogger.logPath, `${line}\n`);
+        return;
+      } catch (error) {
+        console.error(`SmartAssistLogger 无法写入 ${SmartAssistLogger.logPath}，改用 stderr:`, error);
+        SmartAssistLogger.logPath = '';
+      }
     }
 
     console.error(line);

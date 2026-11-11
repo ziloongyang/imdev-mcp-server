@@ -201,7 +201,11 @@ export class InvertedIndex {
   /**
    * 搜索 - 使用 BM25 评分
    */
-  search(query: string, limit: number = 10): SearchResult[] {
+  search(
+    query: string,
+    limit: number = 10,
+    metadataFilter?: (metadata: Record<string, any> | undefined) => boolean
+  ): SearchResult[] {
     const queryTerms = this.tokenize(query);
     const scores: Map<string, { score: number; matchedTerms: Set<string> }> = new Map();
 
@@ -216,6 +220,8 @@ export class InvertedIndex {
       const idf = this.idfCache.get(term) || 0;
 
       for (const entry of entries) {
+        const metadata = this.documents.get(entry.docId)?.metadata;
+        if (metadataFilter && !metadataFilter(metadata)) continue;
         const docLength = this.docLengths.get(entry.docId) || this.avgDocLength;
         const fieldWeight = this.config.fieldWeights[entry.field] || 1.0;
 
