@@ -19,6 +19,7 @@
 releases/
 easeim-mcp-server/.docs-previous/
 easeim-mcp-server/.docs-daily.lock/
+easeim-mcp-server/.docs-daily.lock-*/
 easeim-mcp-server/data/.docs-sync-*/
 easeim-mcp-server/data/docs.sync-lock/
 

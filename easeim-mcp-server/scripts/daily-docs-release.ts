@@ -1,10 +1,13 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { writeSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
+import { hostname } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { readDocsManifest, resolveUpstreamCommit, syncUpstreamDocs, upstreamRepository } from './sync-upstream-docs.js';
+import type { UpstreamDocs } from '../src/utils/docsDataset.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const docsDir = path.join(root, 'easeim-mcp-server/data/docs');
@@ -33,12 +36,79 @@ async function saveState(state: DailyState) {
   await fs.rename(temporary, stateFile);
 }
 
+async function removeLockOwner(owner: string) {
+  try {
+    await fs.unlink(path.join(lockDir, owner));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  try {
+    await fs.rmdir(lockDir);
+  } catch (error) {
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
+  }
+}
+
+async function acquireDailyLock() {
+  const host = hostname();
+  const owner = 'owner-' + process.pid + '-' + randomUUID();
+  const staging = await fs.mkdtemp(lockDir + '-');
+  try {
+    await fs.writeFile(path.join(staging, owner), host);
+    for (;;) {
+      try {
+        // The owner file makes a live lock nonempty, so rename cannot replace it.
+        await fs.rename(staging, lockDir);
+        return () => removeLockOwner(owner);
+      } catch (error) {
+        if (!['ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code || '')) throw error;
+      }
+
+      try {
+        const entries = await fs.readdir(lockDir);
+        if (!entries.length) continue;
+        const [previous] = entries;
+        const pid = entries.length === 1 && previous.match(/^owner-([1-9]\d*)-[0-9a-f-]+$/)?.[1];
+        if (pid && await fs.readFile(path.join(lockDir, previous), 'utf8') === host) {
+          try {
+            process.kill(Number(pid), 0);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+              // Unlink only this owner's unique file, even if another runner reclaimed the lock.
+              await removeLockOwner(previous);
+              continue;
+            }
+            if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+          }
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      throw new Error('已有文档任务在运行或锁归属无法确认，锁目录 ' + lockDir);
+    }
+  } finally {
+    await fs.rm(staging, { recursive: true, force: true });
+  }
+}
+
 async function readyManifest() {
   const manifest = await readDocsManifest(docsDir);
   if (!manifest?.upstreamOnly || !manifest.upstreamCommit || !Object.keys(manifest.shards).length) return;
   try {
-    const catalog = JSON.parse(await fs.readFile(path.join(docsDir, 'upstream.json'), 'utf8'));
+    const catalog = JSON.parse(await fs.readFile(path.join(docsDir, 'upstream.json'), 'utf8')) as UpstreamDocs;
     if (!catalog.upstreamOnly || catalog.commit !== manifest.upstreamCommit) return;
+    for (const name of ['index.json', 'general-index.json']) {
+      const stat = await fs.stat(path.join(docsDir, name));
+      if (!stat.isFile() || stat.size === 0) return;
+    }
+    const documents = Object.keys(catalog.documents);
+    if (!documents.length) return;
+    for (const docPath of documents) {
+      const file = path.resolve(docsDir, docPath);
+      if (!file.startsWith(docsDir + path.sep) || !(await fs.stat(file)).isFile()) return;
+    }
     for (const shard of Object.values(manifest.shards)) {
       const file = path.resolve(docsDir, shard.path);
       if (!file.startsWith(docsDir + path.sep)) return;
@@ -110,12 +180,7 @@ async function main() {
   // The release script bundles the repository's data directory.
   delete process.env.EASEIM_DOCS_DIR;
   await fs.mkdir(releaseDir, { recursive: true });
-  try {
-    await fs.mkdir(lockDir);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('已有文档任务在运行，锁目录 ' + lockDir);
-    throw error;
-  }
+  const releaseLock = await acquireDailyLock();
 
   let step = '初始化';
   let githubStatus = '尚未检查';
@@ -168,13 +233,13 @@ async function main() {
     await saveState(state);
     if (!changes) shardStatus = '沿用已验收的 ' + Object.keys(manifest.shards).length + ' 个分片';
 
-    if (state.packagedUpstreamOnly && state.packagedCommit === indexedCommit && !changes) {
+    step = '打包及核对发布包';
+    let artifact = await latestPackage(indexedCommit, logFd);
+    if (artifact && state.packagedUpstreamOnly && state.packagedCommit === indexedCommit && !changes) {
       log('今日无需操作');
       console.log('今日无需操作');
       return;
     }
-    step = '打包及核对发布包';
-    let artifact = await latestPackage(indexedCommit, logFd);
     if (!artifact) {
       execFileSync('bash', [path.join(root, 'scripts/package-release.sh')], {
         cwd: root, env: { ...process.env, RELEASE_DIR: releaseDir }, stdio: ['ignore', logFd, logFd],
@@ -212,8 +277,11 @@ async function main() {
     ].join('\n'));
     process.exitCode = 1;
   } finally {
-    await logFile?.close();
-    await fs.rmdir(lockDir);
+    try {
+      await logFile?.close();
+    } finally {
+      await releaseLock();
+    }
   }
 }
 
