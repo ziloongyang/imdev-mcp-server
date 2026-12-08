@@ -41,7 +41,7 @@ function mappedVersioned(sdkVersion: SdkVersion, folder: string, sourcePlatform:
   };
 }
 
-function mapUpstream(sourcePath: string): MappedFile | undefined {
+export function mapUpstream(sourcePath: string): MappedFile | undefined {
   const [, group, first, second, ...rest] = sourcePath.split('/');
   if (group === 'product' || group === 'value-added') {
     const relative = sourcePath.slice('docs/'.length);
@@ -51,12 +51,26 @@ function mapUpstream(sourcePath: string): MappedFile | undefined {
   if (group === 'v4' && platformsV4.has(first)) return mappedVersioned('4.x', 'chatsdk', first, [second, ...rest]);
   if (group === 'document' && platformsV5.has(first)) return mappedVersioned('5.x', 'chatsdk', first, [second, ...rest]);
   if (group === 'document' && legacyPlatforms.has(first)) return mappedVersioned('4.x', 'chatsdk', first, [second, ...rest]);
+  if (group === 'callkit' && /^v[45]$/.test(first)) {
+    if (rest.length && callkitPlatforms.has(second)) {
+      return mappedVersioned(first === 'v5' ? '5.x' : '4.x', 'calluikit', second, rest, first.slice(1));
+    }
+    if (rest.length) throw new Error('上游新增了待映射的 CallKit 平台 ' + sourcePath);
+    return;
+  }
   if (group === 'callkit' && callkitPlatforms.has(first)) {
     return mappedVersioned('4.x', 'calluikit', first, [second, ...rest], first === 'web' ? '2' : '4');
   }
   if (group === 'uikit' && (first === 'chatuikit' || first === 'chatroomuikit') && rest.length) {
+    if (/^v[45]$/.test(second)) {
+      const [platform, ...files] = rest;
+      if (!files.length) return;
+      return mappedVersioned(second === 'v5' ? '5.x' : '4.x', first, platform, files, second.slice(1));
+    }
+    if (/^v\d+$/.test(second)) throw new Error('上游新增了待映射的 UIKit 版本 ' + sourcePath);
     return mappedVersioned('4.x', first, second, rest);
   }
+  if (group === 'uikit' && rest.length) throw new Error('上游新增了待映射的 UIKit 产品 ' + sourcePath);
   if (group === 'v4' || group === 'document' || group === 'callkit') {
     throw new Error('上游新增了待映射的平台 ' + sourcePath);
   }

@@ -122,6 +122,10 @@ function main(): void {
     if (!products.has(chunk.platform)) products.set(chunk.platform, new Set());
     products.get(chunk.platform)!.add(chunk.product);
   }
+  for (const guide of index.guides) {
+    if (!products.has(guide.platform)) products.set(guide.platform, new Set());
+    products.get(guide.platform)!.add(guide.product);
+  }
   for (const [platform, covered] of products) manifest.coverage[platform] = [...covered].sort();
   const upstreamFile = path.join(DATA_DIR, 'upstream.json');
   if (fs.existsSync(upstreamFile)) {

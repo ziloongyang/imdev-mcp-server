@@ -19,6 +19,9 @@ data/docs/4.x/chatuikit/ios/quickstart.md
 data/docs/4.x/calluikit/web/quickstart.md
 ```
 
+- 上游 `docs/callkit/v4/<platform>/`、`v5/<platform>/` 分别映射到 `4.x/calluikit/`、`5.x/calluikit/`。
+- 上游 `docs/uikit/chatuikit/v4/<platform>/`、`v5/<platform>/` 分别映射到对应版本的 `chatuikit/`。聊天室 UIKit 的现有平铺目录映射到 4.x。旧快照中的平铺 CallKit 和 ChatUIKit 目录仍可生成。
+- `productVersion` 记录上游显式的产品版本，官网链接保留原始的 `v4/`、`v5/` 路径。`pageUri` 指向其他版本时，读取工具会提供目标文档的实际范围及入口。
 - 顶层 `4.x`、`5.x` 表示适用的 IM SDK 主版本。
 - `chatsdk`（别名 `sdk`）映射到 SDK；`chatuikit`（别名 `uikit`）映射到
   EaseChatUIKit；`calluikit`（别名 `callkit`）映射到 EaseCallUIKit。
@@ -89,6 +92,7 @@ Hermes 需要能访问项目目录和 GitHub，且其运行环境的 `PATH` 能�
 cd easeim-mcp-server
 npm run test-versioned-docs
 npm run test-general-docs
+node --import tsx tests/test-upstream-path-mapping.ts
 ```
 
 生成内容包括：
@@ -104,6 +108,8 @@ npm run test-general-docs
 文档路径及 ID 包含产品，跨产品同名文件不会覆盖。未知目录、重复路径或空正文索引
 会使生成器报错，在这些校验通过前不会清理已有版本产物。质量报告记录缺少一级标题、
 没有数值表格的错误码文档等问题。
+
+`get_guide` 的通用主题优先匹配 SDK 指南。查询 UIKit 或 CallKit 指南时，使用 `search_api` 的 `component` 参数定位产品，再按结果的 `readTool` 读取。
 
 ## MCP 调用
 

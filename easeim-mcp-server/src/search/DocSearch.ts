@@ -507,7 +507,8 @@ export class DocSearch {
     const info = this.loadManifest().shards[this.shardKey(sdkVersion, platform)];
     if (!info) return null;
     const normalizedTopic = topic.toLowerCase();
-    const guides = this.loadShard(info).shard.guides;
+    const guides = [...this.loadShard(info).shard.guides]
+      .sort((a, b) => Number(b.product === 'sdk') - Number(a.product === 'sdk'));
     const guide = guides.find(candidate => path.posix.basename(candidate.path, '.md').toLowerCase() === normalizedTopic
       || candidate.title.toLowerCase() === normalizedTopic) ?? guides.find(candidate =>
       candidate.id.toLowerCase().includes(normalizedTopic)

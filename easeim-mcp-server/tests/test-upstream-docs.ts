@@ -33,6 +33,11 @@ for (const [route, document] of Object.entries(upstream.documents)) {
   assert.equal(document.source, 'github', route);
   assert.ok(document.sourcePath.startsWith('docs/'), route);
   assert.equal(document.officialUrl, officialUrlFromSourcePath(document.sourcePath), route);
+  const versioned = document.sourcePath.match(/^docs\/(?:callkit\/v|uikit\/chatuikit\/v)([45])\//);
+  if (versioned) {
+    assert.equal(document.sdkVersion, `${versioned[1]}.x`, route);
+    assert.equal(document.productVersion, versioned[1], route);
+  }
   lines.set(route, raw.toString('utf8').split('\n'));
   if (document.redirectTo) assert.ok(routes.has(document.redirectTo), route);
 }
@@ -69,6 +74,22 @@ assert.ok(docs.getMigrationGuides('5.x').some(guide => guide.platform === 'rn'))
 const hits = docs.searchApi('createTextSendMessage', { sdkVersion: '4.x', platform: 'android', layer: 'sdk' }, 5).results;
 assert.ok(hits.length && hits.every(hit => hit.sdkVersion === '4.x' && hit.platform === 'android'));
 
+if (routes.has('5.x/calluikit/android/quickstart.md')) {
+  for (const sdkVersion of ['4.x', '5.x'] as const) {
+    for (const [component, folder] of [['EaseCallUIKit', 'calluikit'], ['EaseChatUIKit', 'chatuikit']] as const) {
+      const results = docs.searchApi('集成 快速开始', { sdkVersion, platform: 'android', component }, 5).results;
+      assert.ok(results.length, `${sdkVersion}/${folder}`);
+      assert.ok(results.every(doc => doc.docPath.startsWith(`${sdkVersion}/${folder}/android/`)));
+    }
+  }
+  assert.equal(docs.getOfficialUrl('5.x/calluikit/android/quickstart.md'),
+    'https://doc.easemob.com/callkit/v5/android/quickstart.html');
+  assert.equal(docs.getOfficialUrl('4.x/calluikit/android/quickstart.md'),
+    'https://doc.easemob.com/callkit/v4/android/quickstart.html');
+  assert.equal(docs.getOfficialUrl('5.x/chatuikit/android/chatuikit_integrated.md'),
+    'https://doc.easemob.com/uikit/chatuikit/v5/android/chatuikit_integrated.html');
+}
+
 process.env.EASEIM_TOOL_LOG = '0';
 const { EaseIMServer } = await import('../src/server.js');
 const server = new EaseIMServer();
@@ -101,6 +122,7 @@ try {
   const byPath = await call('get_doc_url', { path: '5.x/chatsdk/android/message_send.md' });
   assert.equal(byPath.results[0].officialUrl, androidUrl);
   assert.equal((await call(byPath.results[0].readTool.name, byPath.results[0].readTool.arguments)).officialUrl, androidUrl);
+  assert.equal((await call('get_guide', { topic: 'quickstart', ...sdk })).path, '5.x/chatsdk/android/quickstart.md');
   const bySource = await call('get_doc_url', { path: 'docs/document/react-native/message_send.md' });
   assert.equal(bySource.results[0].officialUrl, 'https://doc.easemob.com/document/react-native/message_send.html');
   assert.deepEqual((await call('get_doc_url', { path: '4.x/calluikit/flutter/README.md' })).results, []);
